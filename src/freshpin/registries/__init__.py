@@ -146,6 +146,7 @@ class Resolver:
         registries: Mapping[str, Registry] | None = None,
         min_age: float | None = None,
         clock: Callable[[], float] = time.time,
+        min_ages: Mapping[str, float] | None = None,
     ) -> None:
         """``min_age`` is the release-age cooldown in seconds (default ``$FRESHPIN_MIN_AGE``,
         else 3 days; ``0`` turns it off). See :mod:`freshpin.registries.cooldown`."""
@@ -156,7 +157,12 @@ class Resolver:
         self.max_workers = max(1, max_workers)
         self.registries = dict(registries) if registries is not None else REGISTRIES
         self.min_age = default_min_age() if min_age is None else max(0.0, min_age)
+        self.min_ages = {k: max(0.0, v) for k, v in (min_ages or {}).items()}
         self.clock = clock
+
+    def min_age_for(self, ecosystem: str) -> float:
+        """The cooldown for one ecosystem (per-ecosystem settings override the default)."""
+        return self.min_ages.get(ecosystem, self.min_age)
 
     def _key(self, ecosystem: str, name: str) -> str:
         return f"{ecosystem}:{name}" + ("@pre" if self.include_pre else "")
@@ -193,7 +199,8 @@ class Resolver:
     ) -> Resolution:
         """Look one package up, then apply the release-age cooldown."""
         res = self._lookup(ecosystem, name, query, refresh=refresh)
-        if not res.ok or self.min_age <= 0:
+        min_age = self.min_age_for(res.ecosystem)
+        if not res.ok or min_age <= 0:
             return res
         loader = None
         registry = self.registries.get(res.ecosystem)
@@ -201,7 +208,7 @@ class Resolver:
             loader = partial(self._npm_timeline, registry, res.name)
         return apply_cooldown(
             res,
-            self.min_age,
+            min_age,
             self.clock(),
             include_pre=self.include_pre,
             load_timeline=loader,

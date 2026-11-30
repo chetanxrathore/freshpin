@@ -52,7 +52,9 @@ def test_resolve_table(world: FakeHttp) -> None:
 def test_resolve_json(world: FakeHttp) -> None:
     code, out = run("resolve", "pypi:pydantic", "eol:node", "--json")
     assert code == 0
-    data = json.loads(out)
+    document = json.loads(out)
+    assert document["schema_version"] == 1 and document["freshpin_version"]
+    data = document["results"]
     assert data[0]["version"] == "2.11.4" and data[0]["ecosystem"] == "pypi"
     assert data[1]["name"] == "nodejs" and data[1]["details"]["lts"] is True
 

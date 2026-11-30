@@ -74,9 +74,9 @@ The goal is to answer the strongest objection from security vendors and classic 
 
 | # | Feature | Done when |
 |---|---|---|
-| 21 | **Config file** (`[tool.freshpin]` in `pyproject.toml`, or `.freshpin.toml`) | Level, cooldown, ignore list, excluded paths, floor checks, vulnerability check and hook mode can be set per project, with per-ecosystem overrides. Command-line flags override the file, and the file overrides environment defaults. Python 3.9 and 3.10 have no `tomllib`, so a small parser covers the subset the file uses. |
-| C1 | **A frozen contract** | `--json` output carries a `schema_version` and a JSON Schema in `docs/`. Exit codes, the agent output line format and the hook's block/context rules are documented as stable. `CHANGELOG.md` exists, and the deprecation policy is written down: a flag or field is deprecated with a warning for at least one minor release, and nothing is removed within 1.x. |
-| W1 | **Windows support** | The test suite runs on Windows in CI. The hook works under Git Bash, which Claude Code uses on Windows, and the bundled launcher finds a Python there. Paths in the output use the platform's form. |
+| 21 | **Config file** (`[tool.freshpin]` in `pyproject.toml`, or `.freshpin.toml`) *(done)* | Level, cooldown, ignore list, excluded paths, floor checks, vulnerability check and hook mode can be set per project, with per-ecosystem level and cooldown. Command-line flags win, then environment variables, then the file: environment variables are a person's or a CI job's explicit choice. Python 3.9 and 3.10 have no `tomllib`, so a small reader covers the subset the file uses. |
+| C1 | **A frozen contract** *(done)* | `--json` output carries a `schema_version` and a JSON Schema in `docs/`. Exit codes, the agent output line format and the hook's block/context rules are documented as stable. `CHANGELOG.md` exists, and the deprecation policy is written down: a flag or field is deprecated with a warning for at least one minor release, and nothing is removed within 1.x. |
+| W1 | **Windows support** *(done; verified by CI on push)* | The test suite runs on Windows in CI. The hook works under Git Bash, which Claude Code uses on Windows, and the bundled launcher finds a Python there (including the `py` launcher) from a backslash path. Paths in the output use forward slashes on every platform, so the format is the same everywhere. |
 
 ### 1.0.0rc1, then 1.0.0: "Proven"
 
@@ -154,7 +154,7 @@ These areas already have strong owners. freshpin should integrate with them rath
 
 ---
 
-## Known limitations today (0.3)
+## Known limitations today (0.4)
 
 - **Vulnerabilities in GitHub Actions** are not checked: OSV records their advisories but can't match a version query against them.
 - **npm version history** for the cooldown and for compatible suggestions comes from deps.dev, and compatible npm suggestions try at most 8 releases. Without deps.dev, the newest release is used.

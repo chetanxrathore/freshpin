@@ -21,10 +21,14 @@ Design rules:
 * For ``Edit``/``MultiEdit`` only the lines containing the new text are reported, so an
   intentional old pin elsewhere in the file does not nag on every edit.
 
-Environment:
+Settings come from the project's ``.freshpin.toml`` or ``[tool.freshpin]`` (level, min-age,
+ignore, exclude, floor-check, vuln-check, hook-mode); see ``freshpin/config.py``.
+
+Environment (wins over the settings file):
   FRESHPIN_HOOK=off          disable the hook
   FRESHPIN_HOOK_MODE=context never block: add everything as context
   FRESHPIN_HOOK_MODE=strict  block on every finding, major upgrades included
+  FRESHPIN_MIN_AGE=7d        release-age cooldown
   FRESHPIN_HOOK_TIMEOUT=4    per-request HTTP timeout in seconds
   FRESHPIN_OFFLINE=1         use cached data only
 """
@@ -64,8 +68,13 @@ OPTIONAL_FOOTER = (
     "These are major-version upgrades and may need code changes. Apply them if the user "
     "wants the project upgraded; otherwise mention them and carry on."
 )
-FOOTERS = {"fix": FOOTER, "optional": OPTIONAL_FOOTER, "unverified": ADVISORY_FOOTER}
-Audit = tuple[str, str]  # (message, kind): "fix" blocks; "optional" and "unverified" don't
+FOOTERS = {
+    "fix": FOOTER,
+    "fix-context": FOOTER,
+    "optional": OPTIONAL_FOOTER,
+    "unverified": ADVISORY_FOOTER,
+}
+Audit = tuple[str, str]  # (message, kind): only "fix" blocks
 
 
 def plugin_root() -> Path:
@@ -229,18 +238,55 @@ def audit_many(
     from freshpin.registries import HttpClient, Resolver
     from freshpin.report import format_hook
 
+    config = settings(cwd)
     timeout = float(os.environ.get("FRESHPIN_HOOK_TIMEOUT") or 4)
+    own_min_age = not os.environ.get("FRESHPIN_MIN_AGE")  # the environment wins over the file
     resolver = Resolver(
         http=HttpClient(timeout=timeout, retries=1),
         cache=Cache(),
         offline=os.environ.get("FRESHPIN_OFFLINE", "").lower() in ("1", "true", "yes"),
+        min_age=config.min_age if own_min_age else None,
+        min_ages=config.min_ages() if own_min_age else None,
     )
     report = audit_paths(
-        paths, resolver, base=cwd, line_filter=line_filter, extra_refs=list(extra_refs)
+        paths,
+        resolver,
+        base=cwd,
+        line_filter=line_filter,
+        extra_refs=list(extra_refs),
+        level=config.level or "minor",
+        levels=config.levels(),
+        ignore=config.ignore,
+        exclude=config.exclude,
+        check_floors=config.floor_check is not False,
+        check_vulns=config.vuln_check is not False,
     )
     report.findings = [_missing_package(f) for f in report.findings]
-    strict = os.environ.get("FRESHPIN_HOOK_MODE", "").lower() == "strict"
-    return format_hook(report, strict=strict)
+    mode = hook_mode(config)
+    found = format_hook(report, strict=mode == "strict")
+    if found is not None and mode == "context" and found[1] == "fix":
+        return found[0], "fix-context"
+    return found
+
+
+def settings(cwd: Path) -> Any:
+    """The project's freshpin settings; a broken file is ignored, never fatal here."""
+    from freshpin.config import Config, ConfigError, discover
+
+    try:
+        return discover(cwd)
+    except ConfigError as exc:
+        if os.environ.get("FRESHPIN_HOOK_DEBUG"):
+            print(f"freshpin hook: ignoring settings: {exc}", file=sys.stderr)
+        return Config()
+
+
+def hook_mode(config: Any = None) -> str:
+    """``FRESHPIN_HOOK_MODE``, else the settings file's ``hook-mode``, else ``tiered``."""
+    mode = os.environ.get("FRESHPIN_HOOK_MODE", "").lower()
+    if mode in ("tiered", "strict", "context"):
+        return mode
+    return getattr(config, "hook_mode", None) or "tiered"
 
 
 def _missing_package(finding: Any) -> Any:
@@ -403,14 +449,15 @@ def audit_via_cli(path: Path) -> Audit | None:
         timeout=50,
         check=False,
     )
-    return (proc.stdout.strip(), "fix") if proc.returncode == 1 and proc.stdout.strip() else None
+    if proc.returncode != 1 or not proc.stdout.strip():
+        return None
+    return proc.stdout.strip(), "fix-context" if hook_mode() == "context" else "fix"
 
 
 def emit(audit: Audit, out: TextIO) -> None:
     message, kind = audit
     text = f"{message}\n{FOOTERS.get(kind, FOOTER)}"
-    blocking = kind == "fix"
-    if not blocking or os.environ.get("FRESHPIN_HOOK_MODE", "").lower() == "context":
+    if kind != "fix":  # "fix-context" (hook-mode context), "optional" and "unverified"
         payload: dict[str, Any] = {
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}
         }

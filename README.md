@@ -55,7 +55,7 @@ Measured on 2026-11-26 (details in [docs/VALIDATION.md](docs/VALIDATION.md)):
 
 - **100% agreement with independent sources:** 97/97 versions match across PyPI, npm, crates.io, GitHub and the official release feeds. 43/43 suggested Docker tags exist on Docker Hub, and 22/22 suggested `uses:` refs exist on GitHub.
 - **Robust on real projects:** across 18 popular open-source repositories, freshpin parsed 1,321 files and 12,135 version declarations with 0 crashes and 0 parse errors. The audit took about 4 seconds with a warm cache.
-- **Tested on every supported Python:** 462 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9, with 95% branch coverage.
+- **Tested on every supported Python:** 504 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9, with 95% branch coverage. CI runs them on Linux, macOS and Windows.
 - **The plugin passes Claude Code's validator:** `claude plugin validate --strict` reports nothing. The A/B eval suite ships in [`evals/`](evals/).
 
 ---
@@ -181,12 +181,13 @@ pyproject.toml:4            requests>=2.31             2.34.2   ok
 |---|---|
 | `--format agent` / `--json` | Compact `file:line \| current -> latest` lines for agents, or JSON for tools. |
 | `--fail-on-outdated` | Exit with status 1 if anything is `outdated`, `missing`, `yanked` or `vulnerable`. Use it in CI and hooks. |
-| `--no-vuln-check` | Skip the [OSV](https://osv.dev) check for known vulnerabilities in exact pins. |
+| `--no-vuln-check` | Skip the [OSV](https://osv.dev) check for known vulnerabilities in exact pins. `--vuln-check` turns it back on when the settings file turns it off. |
 | `--level major\|minor\|patch` | Smallest bump to report. The default is `minor`, so patch-only drift is ignored. |
 | `--ignore NAME` | Skip a dependency by name or glob. Repeatable. |
 | `--exclude GLOB` | Skip paths, e.g. `--exclude 'examples/*'`. Repeatable. |
 | `--all` | Also list skipped declarations, such as git or path dependencies and untracked images. |
-| `--no-floor-check` | Library mode: report only constraints that **exclude** the latest release, not ranges whose lower bound is merely old (`packaging>=20`). |
+| `--no-floor-check` | Library mode: report only constraints that **exclude** the latest release, not ranges whose lower bound is merely old (`packaging>=20`). `--floor-check` overrides a settings file that turns it off. |
+| `--config FILE` / `--no-config` | Use this settings file, or none. By default the nearest `.freshpin.toml` or `[tool.freshpin]` is used; see [Settings file](#settings-file). |
 | `--no-verify` | Skip the Docker Hub check on suggested image tags. |
 | `--python 3.9` / `--node 18` / `--rust 1.70` / `--any-runtime` | `resolve` only: the project's lowest supported runtimes, which are otherwise read from the current directory. See [Versions that fit the project](#versions-that-fit-the-project). |
 | `--min-age 3d` | Release-age cooldown: never recommend a release younger than this. The default is 3 days; `0` turns it off. See [Release-age cooldown](#release-age-cooldown). |
@@ -215,7 +216,7 @@ requirements.txt:2 | django==4.2.99 -> django==4.2.30 [missing] 4.2.99 does not 
 Cargo.toml:6 | tokio = "=1.54.0" -> tokio = "=1.54.1" [yanked, patch] 1.54.0 is yanked on crates.io
 ```
 
-In `--json` output every finding has a `flagged` field: `true` for `outdated`, `missing` and `yanked`. Filter on it rather than on `status == "outdated"`. Since 0.2, a `uses:` ref that doesn't exist is reported as `missing`; in 0.1 it was `outdated`.
+The JSON documents, the agent line format, the exit codes and the hook's behaviour are a stable interface, described in [docs/CONTRACT.md](docs/CONTRACT.md) with JSON Schemas in [docs/schema/](docs/schema/); changes are listed in [CHANGELOG.md](CHANGELOG.md). In `--json` output every finding has a `flagged` field: `true` for `outdated`, `missing`, `yanked` and `vulnerable`. Filter on it rather than on `status == "outdated"`. Since 0.2, a `uses:` ref that doesn't exist is reported as `missing`; in 0.1 it was `outdated`.
 
 ### The `PostToolUse` hook in action
 
@@ -347,7 +348,34 @@ requirements.txt:3 | django==4.2.0 -> django==6.1.3 [vulnerable, major] 96 known
 
   These pins are still compared with PyPI's latest release, as before.
 
-### Configuration
+### Settings file
+
+Project-wide settings go in `.freshpin.toml`, or in `[tool.freshpin]` in `pyproject.toml`. The CLI and the hook both read them, so a team sets its policy once:
+
+```toml
+[tool.freshpin]
+level = "minor"            # smallest bump to report: major, minor or patch
+min-age = "7d"             # release-age cooldown; "0" turns it off
+ignore = ["eslint*", "pypi:legacy-sdk"]
+exclude = ["examples/*"]
+floor-check = false        # library mode
+vuln-check = true          # the OSV check
+hook-mode = "tiered"       # tiered, strict or context
+
+[tool.freshpin.ecosystems.gha]   # per ecosystem: level and min-age
+level = "major"
+
+[tool.freshpin.ecosystems.npm]
+min-age = "14d"
+```
+
+- **Where it is found:** freshpin walks up from the audited path (or the current directory) to the repository root, the first folder with `.git`. The nearest file wins, and in one folder `.freshpin.toml` wins over `pyproject.toml`. In `.freshpin.toml` the keys sit at the top level (`level = "minor"`, `[ecosystems.npm]`).
+- **What wins:** command-line flags, then environment variables (`FRESHPIN_MIN_AGE`, `FRESHPIN_HOOK_MODE`), then the settings file, then the defaults. `--ignore` and `--exclude` add to the file's lists.
+- **Ecosystem names** are the ones `freshpin ecosystems` lists, with their aliases (`github` for `gha`, `docker` for images and runtimes).
+- **Mistakes are reported, not guessed at:** an invalid value stops the CLI with an error naming the file and the key, and an unknown key is a warning. The hook never blocks on a broken settings file; it ignores it (`FRESHPIN_HOOK_DEBUG=1` shows why).
+- Python 3.9 and 3.10 have no `tomllib`, so freshpin reads the plain TOML these settings need itself: tables, strings, numbers, booleans and arrays.
+
+### Environment variables
 
 | Variable | Default | |
 |---|---|---|

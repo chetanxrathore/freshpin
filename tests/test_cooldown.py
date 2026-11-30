@@ -372,8 +372,10 @@ def test_cli_min_age(patched: FakeHttp) -> None:
     _, out = cli("resolve", "pypi:fastapi", "-f", "agent", "--min-age", "0")
     assert out.strip() == "pypi:fastapi 0.122.0"
     _, out = cli("resolve", "pypi:fastapi", "--json", "--min-age", "12h")
-    data = json.loads(out)[0]
+    data = json.loads(out)["results"][0]
     assert data["version"] == "0.122.0" and "cooldown" not in data.get("details", {})
     _, out = cli("resolve", "pypi:fastapi", "--json")
-    assert json.loads(out)[0]["details"]["cooldown"]["held_back"] == "0.122.0"
-    assert "timeline" not in json.loads(out)[0]["details"]  # internal data stays internal
+    assert json.loads(out)["results"][0]["details"]["cooldown"]["held_back"] == "0.122.0"
+    assert (
+        "timeline" not in json.loads(out)["results"][0]["details"]
+    )  # internal data stays internal

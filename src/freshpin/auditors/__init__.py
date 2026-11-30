@@ -7,13 +7,14 @@ import fnmatch
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
 from functools import partial
 from pathlib import Path
 
+from freshpin import __version__
 from freshpin.auditors.base import (
     _PIN_KINDS,
     STATUSES,
@@ -55,6 +56,10 @@ __all__ = [
     "folder_runtimes",
     "parse_file",
 ]
+
+# The version of the --json documents. It changes only when a field is removed, renamed
+# or changes meaning; new fields can appear at any time (docs/CONTRACT.md).
+JSON_SCHEMA_VERSION = 1
 
 Parser = Callable[[Path, str], list[DependencyRef]]
 PARSERS: dict[str, Parser] = {
@@ -190,7 +195,10 @@ class AuditReport:
         return {status: tally.get(status, 0) for status in STATUSES}
 
     def to_dict(self) -> dict[str, object]:
+        """The ``audit --json`` document (see ``docs/schema/audit-v1.json``)."""
         return {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "freshpin_version": __version__,
             "summary": {
                 "files": len(self.files),
                 "checked": len(self.findings),
@@ -221,6 +229,7 @@ def audit_paths(
     check_floors: bool = True,
     check_vulns: bool = True,
     extra_refs: Sequence[DependencyRef] = (),
+    levels: Mapping[str, Bump] | None = None,
 ) -> AuditReport:
     """Discover, parse, resolve (concurrently) and evaluate every declaration."""
     report = AuditReport(base=base)
@@ -263,7 +272,8 @@ def audit_paths(
         unfitted = resolutions.get((ref.ecosystem, ref.name))
         raw.append(unfitted)
         res = fitted(ref, unfitted, runtimes.get(ref.file))
-        finding = evaluate(ref, res, level=level, today=today, floors=check_floors)
+        ref_level = (levels or {}).get(ref.ecosystem, level)
+        finding = evaluate(ref, res, level=ref_level, today=today, floors=check_floors)
         note = compat_note(res) if res is not None and finding.flagged else ""
         if note:  # why the suggestion is not the newest release
             finding = replace(finding, note="; ".join(n for n in (finding.note, note) if n))
@@ -436,8 +446,12 @@ class FitToProject:
 
     def __init__(self, resolver: Resolver) -> None:
         self.resolver = resolver
-        self.cutoff = resolver.clock() - resolver.min_age if resolver.min_age > 0 else None
+        self.now = resolver.clock()
         self.done: dict[tuple[str, str, str], Resolution] = {}
+
+    def cutoff(self, ecosystem: str) -> float | None:
+        min_age = self.resolver.min_age_for(ecosystem)
+        return self.now - min_age if min_age > 0 else None
 
     def __call__(
         self, ref: DependencyRef, res: Resolution | None, found: Runtimes | None
@@ -453,7 +467,7 @@ class FitToProject:
             self.done[key] = make_compatible(
                 res,
                 found,
-                cutoff=self.cutoff,
+                cutoff=self.cutoff(res.ecosystem),
                 load_timeline=partial(self.resolver.npm_timeline, res.name) if npm else None,
                 load_requirement=partial(self._engines, res.name) if npm else None,
             )

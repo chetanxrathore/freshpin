@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -360,6 +361,74 @@ def _broken_python_dir(tmp_path: Path) -> Path:
     return bindir
 
 
+POSIX_ONLY = pytest.mark.skipif(
+    os.name == "nt", reason="fakes a broken python3 with a POSIX script on a POSIX PATH"
+)
+SH = shutil.which("sh") or shutil.which("bash")
+NEEDS_SH = pytest.mark.skipif(SH is None, reason="needs a POSIX shell (Git Bash on Windows)")
+LAUNCHERS = [
+    ROOT / "hooks" / "freshpin-hook.sh",
+    ROOT / "skills" / "freshpin" / "scripts" / "freshpin",
+]
+
+
+@NEEDS_SH
+@pytest.mark.parametrize("launcher", LAUNCHERS, ids=["hook", "skill"])
+@pytest.mark.parametrize(
+    ("argv0", "folder"),
+    [
+        ("C:\\Users\\me\\plugin\\hooks\\x.sh", "C:\\Users\\me\\plugin\\hooks"),  # Git Bash
+        ("/opt/plugin/hooks/x.sh", "/opt/plugin/hooks"),
+        ("x.sh", "."),
+    ],
+)
+def test_launchers_find_their_folder(launcher: Path, argv0: str, folder: str) -> None:
+    line = next(x for x in launcher.read_text().splitlines() if x.startswith("case $0 in"))
+    assert SH is not None
+    proc = subprocess.run(
+        [SH, "-c", line + '\nprintf %s "$dir"', argv0], capture_output=True, text=True, check=False
+    )
+    assert proc.stdout == folder, proc.stderr
+
+
+@NEEDS_SH
+def test_hook_end_to_end_through_its_launcher(tmp_path: Path) -> None:
+    """The command hooks.json runs: ``sh <plugin>/hooks/freshpin-hook.sh``, with the path
+    in the platform's own form (backslashes on Windows)."""
+    cache_dir = tmp_path / "cache"
+    resolver = Resolver(
+        http=FakeHttp(),
+        cache=Cache(cache_dir / "cache.json"),
+        registries={"eol": EndOfLifeRegistry(today=date(2026, 11, 26))},
+    )
+    assert resolver.resolve("eol", "python").ok
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "Dockerfile").write_text("FROM python:3.10-slim\n")
+    env = {
+        **os.environ,
+        "FRESHPIN_CACHE_DIR": str(cache_dir),
+        "FRESHPIN_OFFLINE": "1",
+        "CLAUDE_PLUGIN_ROOT": str(ROOT),
+        "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
+    }
+    env.pop("FRESHPIN_HOOK", None)
+    assert SH is not None
+    proc = subprocess.run(
+        [SH, str(ROOT / "hooks" / "freshpin-hook.sh")],
+        input=json.dumps(write_payload(project / "Dockerfile")),
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (
+        "Dockerfile:1 | python:3.10-slim -> python:3.14-slim" in json.loads(proc.stdout)["reason"]
+    )
+
+
+@POSIX_ONLY
 def test_sh_launchers_skip_a_broken_python(tmp_path: Path) -> None:
     working = Path(sys.executable).parent
     env = {**os.environ, "PATH": f"{_broken_python_dir(tmp_path)}:{working}:/usr/bin:/bin"}
@@ -382,6 +451,7 @@ def test_sh_launchers_skip_a_broken_python(tmp_path: Path) -> None:
     assert proc.returncode == 0 and proc.stdout == ""
 
 
+@POSIX_ONLY
 def test_sh_hook_without_any_python_is_silent(tmp_path: Path) -> None:
     env = {"PATH": str(_broken_python_dir(tmp_path)) + ":/nonexistent"}
     proc = subprocess.run(

@@ -99,7 +99,15 @@ def resolution_hints(res: Resolution) -> list[str]:
 
 def format_resolutions(resolutions: Sequence[Resolution], fmt: str, *, color: bool = False) -> str:
     if fmt == "json":
-        return json.dumps([r.to_dict() for r in resolutions], indent=2)
+        from freshpin import __version__
+        from freshpin.auditors import JSON_SCHEMA_VERSION
+
+        document = {
+            "schema_version": JSON_SCHEMA_VERSION,
+            "freshpin_version": __version__,
+            "results": [r.to_dict() for r in resolutions],
+        }
+        return json.dumps(document, indent=2)
     if fmt == "agent":
         lines = []
         for r in resolutions:

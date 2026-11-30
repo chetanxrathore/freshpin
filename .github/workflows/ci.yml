@@ -35,6 +35,9 @@ jobs:
   test:
     name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash  # Git Bash on Windows, as Claude Code uses there for hooks
     strategy:
       fail-fast: false
       matrix:
@@ -47,6 +50,10 @@ jobs:
           - os: macos-latest
             python-version: "3.9"  # freshpin: ignore
           - os: macos-latest
+            python-version: "3.15"
+          - os: windows-latest
+            python-version: "3.9"  # freshpin: ignore
+          - os: windows-latest
             python-version: "3.15"
     steps:
       - uses: actions/checkout@v7

@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import TextIO
+from typing import TextIO, cast
 
 from freshpin import __version__
-from freshpin.auditors import FitToProject, audit_paths, folder_runtimes
+from freshpin.auditors import JSON_SCHEMA_VERSION, FitToProject, audit_paths, folder_runtimes
 from freshpin.auditors.base import DependencyRef
 from freshpin.auditors.compat import Runtimes
 from freshpin.cache import Cache, parse_duration
+from freshpin.config import Config, ConfigError, discover, load_config
 from freshpin.registries import (
     DOCKER_ALIASES,
     REGISTRIES,
@@ -36,7 +38,7 @@ from freshpin.report import (
     use_color,
     write,
 )
-from freshpin.versioning import parse_version
+from freshpin.versioning import Bump, parse_version
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -89,17 +91,47 @@ def _add_lookup_options(parser: argparse.ArgumentParser) -> None:
         help="release-age cooldown: never recommend a release younger than this "
         "(default 3d, or $FRESHPIN_MIN_AGE; 0 turns it off)",
     )
+    config = parser.add_mutually_exclusive_group()
+    config.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="settings file (default: the nearest .freshpin.toml or [tool.freshpin])",
+    )
+    config.add_argument("--no-config", action="store_true", help="ignore settings files")
 
 
-def build_resolver(args: argparse.Namespace) -> Resolver:
-    """Construct the resolver from CLI options (tests monkeypatch this)."""
+def build_resolver(args: argparse.Namespace, config: Config | None = None) -> Resolver:
+    """Construct the resolver from CLI options and settings.
+
+    Cooldown: ``--min-age``, else ``$FRESHPIN_MIN_AGE``, else the settings file (with its
+    per-ecosystem values), else 3 days. A flag or the environment applies everywhere.
+    """
+    config = config or Config()
+    min_age = args.min_age
+    min_ages: dict[str, float] = {}
+    if min_age is None and not os.environ.get("FRESHPIN_MIN_AGE"):
+        min_age = config.min_age
+        min_ages = config.min_ages()
     return Resolver(
         http=HttpClient(timeout=args.timeout),
         cache=Cache(ttl=args.ttl, enabled=not args.no_cache),
         include_pre=args.pre,
         offline=args.offline,
-        min_age=args.min_age,
+        min_age=min_age,
+        min_ages=min_ages,
     )
+
+
+def load_settings(args: argparse.Namespace, start: Path) -> Config:
+    """The settings for this run (raises :class:`ConfigError`). Warnings go to stderr."""
+    if args.no_config:
+        return Config()
+    config = load_config(args.config) if args.config else discover(start)
+    for warning in config.warnings:
+        print(f"freshpin: warning: {warning}", file=sys.stderr)
+    return config
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -160,22 +192,25 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument(
         "--level",
         choices=("major", "minor", "patch"),
-        default="minor",
-        help="smallest version bump to report (default: minor)",
+        default=None,
+        help="smallest version bump to report (default: minor, or the settings file)",
     )
     audit.add_argument(
         "--all", action="store_true", help="also list skipped declarations in the table"
     )
     audit.add_argument(
-        "--no-floor-check",
-        action="store_true",
-        help="library mode: only report constraints that exclude the latest release, "
-        "not ranges whose lower bound is merely old",
+        "--floor-check",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="--no-floor-check is library mode: only report constraints that exclude the "
+        "latest release, not ranges whose lower bound is merely old",
     )
     audit.add_argument(
-        "--no-vuln-check",
-        action="store_true",
-        help="skip the OSV check for known vulnerabilities in exact pins",
+        "--vuln-check",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="check exact pins for known vulnerabilities on OSV (default: on); "
+        "--no-vuln-check skips it",
     )
     audit.add_argument(
         "--ignore",
@@ -209,7 +244,12 @@ def cmd_resolve(args: argparse.Namespace, out: TextIO) -> int:
         except UnknownEcosystemError as exc:
             slots.append(Resolution(ecosystem="?", name=text, query=text, error=str(exc)))
     queries = [s for s in slots if isinstance(s, Query)]
-    resolver = build_resolver(args)
+    try:
+        config = load_settings(args, Path.cwd())
+    except ConfigError as exc:
+        write(f"error: {exc}", out)
+        return EXIT_USAGE
+    resolver = build_resolver(args, config)
     resolved = resolver.resolve_queries(queries)
     if not args.any_runtime:
         resolved = fit_to_runtimes(resolved, resolver, cli_runtimes(args))
@@ -278,15 +318,22 @@ def verify_docker_hints(results: list[Resolution], resolver: Resolver) -> list[R
 
 
 def cmd_audit(args: argparse.Namespace, out: TextIO) -> int:
+    paths = [Path(p) for p in args.paths]
+    try:
+        config = load_settings(args, paths[0] if paths else Path.cwd())
+    except ConfigError as exc:
+        write(f"error: {exc}", out)
+        return EXIT_USAGE
     report = audit_paths(
-        [Path(p) for p in args.paths],
-        build_resolver(args),
-        level=args.level,
-        ignore=args.ignore,
-        exclude=args.exclude,
+        paths,
+        build_resolver(args, config),
+        level=cast(Bump, args.level or config.level or "minor"),
+        levels={} if args.level else config.levels(),
+        ignore=[*config.ignore, *args.ignore],
+        exclude=[*config.exclude, *args.exclude],
         verify_tags=not args.no_verify,
-        check_floors=not args.no_floor_check,
-        check_vulns=not args.no_vuln_check,
+        check_floors=_first(args.floor_check, config.floor_check, True),
+        check_vulns=_first(args.vuln_check, config.vuln_check, True),
     )
     write(format_audit(report, args.format, color=use_color(out), show_all=args.all), out)
     if not report.files and report.errors:
@@ -294,6 +341,11 @@ def cmd_audit(args: argparse.Namespace, out: TextIO) -> int:
     if args.fail_on_outdated and report.flagged:
         return EXIT_FINDINGS
     return EXIT_OK
+
+
+def _first(*values: bool | None) -> bool:
+    """The first value that is set (flag, then settings file, then default)."""
+    return next(v for v in values if v is not None)
 
 
 def cmd_cache_clear(out: TextIO) -> int:
@@ -323,6 +375,7 @@ def cmd_ecosystems(args: argparse.Namespace, out: TextIO) -> int:
     )
     if args.json:
         payload = {
+            "schema_version": JSON_SCHEMA_VERSION,
             "ecosystems": [
                 {"ecosystem": e, "aliases": a, "example": x, "description": d}
                 for e, a, x, d in rows

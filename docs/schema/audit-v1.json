@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chetanxrathore/freshpin/blob/main/docs/schema/audit-v1.json",
+  "title": "freshpin audit --json, schema_version 1",
+  "description": "Stable within schema_version 1: fields are only added, never removed, renamed or given a new meaning. Consumers should ignore fields they don't know. See docs/CONTRACT.md.",
+  "type": "object",
+  "required": ["schema_version", "freshpin_version", "summary", "files", "findings", "errors"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "freshpin_version": {"type": "string", "description": "The freshpin release that wrote this document."},
+    "summary": {
+      "type": "object",
+      "description": "How many files were read, how many declarations were checked, and how many got each status.",
+      "required": ["files", "checked", "outdated", "missing", "yanked", "vulnerable", "error", "ok", "unpinned", "skipped"],
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "files": {"type": "array", "items": {"type": "string"}, "description": "Audited files, relative to the audited folder, with forward slashes."},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}},
+    "errors": {"type": "array", "items": {"type": "string"}, "description": "Problems that are not about one declaration, such as an unreadable file or an unreachable vulnerability database."}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["file", "line", "ecosystem", "name", "lookup", "section", "current", "spec", "status", "flagged", "latest", "suggested", "bump"],
+      "properties": {
+        "file": {"type": "string"},
+        "line": {"type": "integer", "minimum": 0},
+        "ecosystem": {"enum": ["pypi", "npm", "crates", "gha", "eol"], "description": "eol covers runtimes, databases and Docker images (endoflife.date)."},
+        "name": {"type": "string", "description": "The name as written in the file."},
+        "lookup": {"type": "string", "description": "ecosystem:name as freshpin looked it up (normalized)."},
+        "section": {"type": ["string", "null"], "description": "Where in the file, e.g. dependencies, dev-dependencies, uses."},
+        "current": {"type": "string", "description": "The declaration as written."},
+        "spec": {"type": "string", "description": "The version part of the declaration."},
+        "status": {"enum": ["outdated", "missing", "yanked", "vulnerable", "ok", "unpinned", "skipped", "error"]},
+        "flagged": {"type": "boolean", "description": "true when the declaration needs a change (outdated, missing, yanked or vulnerable). Filter on this rather than on one status."},
+        "latest": {"type": ["string", "null"], "description": "The version freshpin recommends: the newest release that passed the cooldown and fits the project."},
+        "suggested": {"type": ["string", "null"], "description": "The declaration rewritten to the fix, ready to paste."},
+        "bump": {"enum": ["major", "minor", "patch", null], "description": "How far the fix moves."},
+        "note": {"type": "string", "description": "Why, in words. The wording is not part of the contract."},
+        "verified": {"type": "boolean", "description": "Docker: whether the suggested tag was found on Docker Hub."},
+        "unconfirmed": {"const": true, "description": "An exact pin freshpin could not confirm exists (offline or the registry was unreachable)."},
+        "eol": {"const": true, "description": "The runtime, database or image release in use is end-of-life."}
+      }
+    }
+  }
+}

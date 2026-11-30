@@ -671,7 +671,7 @@ def test_cli_agent_header_counts_each_kind(patched: FakeHttp, tmp_path: Path) ->
 def test_cli_resolve_json_hides_version_lists(patched: FakeHttp) -> None:
     code, out = cli("resolve", "pypi:pydantic", "--json")
     assert code == 0
-    assert "versions" not in json.loads(out)[0]["details"]
+    assert "versions" not in json.loads(out)["results"][0]["details"]
 
 
 def test_hook_blocks_on_a_missing_pin(patched: FakeHttp, tmp_path: Path) -> None:

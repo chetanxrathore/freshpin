@@ -61,6 +61,7 @@ dev = [
   "pytest>=9.2.0",
   "ruff>=0.17.6",
   "mypy>=2.4.1",
+  "jsonschema>=4.26.0",
 ]
 
 [tool.uv]
@@ -82,6 +83,7 @@ include = [
   "hooks",
   ".claude-plugin",
   "README.md",
+  "CHANGELOG.md",
   "CONTRIBUTING.md",
   "PUBLISHING.md",
   "ROADMAP.md",

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chetanxrathore/freshpin/blob/main/docs/schema/resolve-v1.json",
+  "title": "freshpin resolve --json, schema_version 1",
+  "description": "Stable within schema_version 1: fields are only added, never removed, renamed or given a new meaning. Consumers should ignore fields they don't know. See docs/CONTRACT.md.",
+  "type": "object",
+  "required": ["schema_version", "freshpin_version", "results"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "freshpin_version": {"type": "string"},
+    "results": {"type": "array", "items": {"$ref": "#/$defs/result"}, "description": "One per query, in the order given."}
+  },
+  "$defs": {
+    "result": {
+      "type": "object",
+      "required": ["query", "ecosystem", "name", "version", "url", "cached"],
+      "properties": {
+        "query": {"type": "string", "description": "The query as given, e.g. pypi:fastapi."},
+        "ecosystem": {"type": "string"},
+        "name": {"type": "string", "description": "The package, repository or product as looked up (normalized)."},
+        "version": {"type": ["string", "null"], "description": "The recommended version: the newest stable release that passed the cooldown and fits the project. null when the lookup failed."},
+        "url": {"type": ["string", "null"]},
+        "cached": {"type": "boolean"},
+        "stale": {"const": true, "description": "Answered from an expired cache entry because the registry could not be reached."},
+        "error": {"type": "string", "description": "Why the lookup failed. Only present when it did."},
+        "details": {
+          "type": "object",
+          "description": "Extra facts that depend on the ecosystem. The keys below are stable; others are informative and may change.",
+          "properties": {
+            "uses_ref": {"type": "string", "description": "gha: the ref to write in uses:, a floating tag that exists or the full release tag."},
+            "sha": {"type": "string", "description": "gha: the commit SHA of the recommended release."},
+            "cycle": {"type": "string", "description": "eol: the recommended release cycle, e.g. 3.15 or 19."},
+            "eol": {"type": ["string", "boolean"], "description": "eol: the cycle's end-of-life date, or false when none is set."},
+            "lts": {"type": "boolean", "description": "eol: whether the recommended cycle is a long-term-support release."},
+            "docker_tag": {"type": "string", "description": "eol: the Docker tag to use when it differs from the cycle."},
+            "deprecated": {"type": "string", "description": "npm: the package's deprecation notice."},
+            "cooldown": {
+              "type": "object",
+              "description": "A newer release was held back by the release-age cooldown.",
+              "required": ["held_back", "released", "age", "min_age"],
+              "properties": {
+                "held_back": {"type": "string"},
+                "released": {"type": "string", "description": "YYYY-MM-DD"},
+                "age": {"type": "string"},
+                "min_age": {"type": "string"}
+              }
+            },
+            "compat": {
+              "type": "object",
+              "description": "A newer release was skipped because it does not run on the project's runtime.",
+              "required": ["newest", "runtime", "floor", "found"],
+              "properties": {
+                "newest": {"type": "string"},
+                "requires": {"type": ["string", "null"]},
+                "runtime": {"enum": ["Python", "Node.js", "Rust"]},
+                "floor": {"type": "string"},
+                "found": {"type": "boolean", "description": "false when no release that fits was found, and version is still the newest."}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
