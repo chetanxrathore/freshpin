@@ -207,7 +207,7 @@ uv run coverage report
 | freshpin | Date | OS | Claude Code | Hook's Python | Result |
 |---|---|---|---|---|---|
 | 1.0.0rc1, from a local copy of the repository | 2026-11-30 | macOS (Apple silicon) | 2.1.326 | `/usr/bin/python3` 3.9.6 | Install (A1–A4), the hook without the model (B1, B2) and uninstall (U1, U2) pass. The in-session checks are covered by the A/B eval above. |
-| 1.0.0rc1, from GitHub | | macOS | | | to run once the release candidate is pushed |
+| 1.0.0rc1, from GitHub (`c6e51e5`) | 2026-11-30 | macOS (Apple silicon) | 2.1.326 | `/usr/bin/python3` 3.9.6 | **All pass:** A1–A4, B1–B2, C1–C8 and U1–U2. C9 is covered by the speed test. The empty setup had no sign-in, so the session checks used the existing sign-in and loaded the installed plugin with `--plugin-dir`, on `claude-haiku-5-5`, with no other plugins or hooks. In C2–C4 Claude kept the versions it was asked for, and reported freshpin's findings and fixes. In C5 the major upgrade arrived as context, and C8 stayed silent. |
 | 1.0.0rc1, from GitHub | | Windows | | | to run once the release candidate is pushed |
 
 ### Before 1.0: installed-copy simulation

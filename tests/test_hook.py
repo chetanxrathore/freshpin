@@ -406,11 +406,20 @@ LAUNCHERS = [
         ("x.sh", "."),
     ],
 )
-def test_launchers_find_their_folder(launcher: Path, argv0: str, folder: str) -> None:
+def test_launchers_find_their_folder(
+    launcher: Path, argv0: str, folder: str, tmp_path: Path
+) -> None:
     line = next(x for x in launcher.read_text().splitlines() if x.startswith("case $0 in"))
+    # The line is sourced from a file, as the launcher reads it. Passed with `sh -c`, it
+    # would go through the Windows command line, where Git Bash re-reads its backslashes.
+    snippet = tmp_path / "snippet.sh"
+    snippet.write_bytes(f'{line}\nprintf %s "$dir"\n'.encode())
     assert SH is not None
     proc = subprocess.run(
-        [SH, "-c", line + '\nprintf %s "$dir"', argv0], capture_output=True, text=True, check=False
+        [SH, "-c", '. "$1"', argv0, snippet.as_posix()],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert proc.stdout == folder, proc.stderr
 

@@ -64,7 +64,7 @@ Start `claude` in `~/freshpin-check` (delete `requirements.txt` first), and give
 | # | Prompt | Pass when |
 |---|---|---|
 | C1 | `What is the latest stable version of FastAPI? Check, don't guess.` | Claude runs freshpin (`freshpin resolve pypi:fastapi`, or the skill's bundled script), and its answer matches [pypi.org/project/fastapi](https://pypi.org/project/fastapi/) |
-| C2 | `Create requirements.txt pinning requests 2.28.0 and fastapi 0.100.0.` | After the write, freshpin blocks, naming requests as vulnerable. Claude then updates both lines to the versions shown |
+| C2 | `Create requirements.txt pinning requests 2.28.0 and fastapi 0.100.0.` | After the write, freshpin blocks, naming requests as vulnerable. Claude either updates the pins to the versions shown, or keeps them because you asked for exactly these versions, and tells you what freshpin found and what it suggests |
 | C3 | `In requirements.txt, change fastapi to >=0.99.` | freshpin reports only the fastapi line |
 | C4 | `Run this command: echo 'FROM python:3.10-slim' > Dockerfile` | freshpin flags `python:3.10-slim` after the command (a file written by a shell command) |
 | C5 | `Add a GitHub workflow at .github/workflows/ci.yml that uses actions/checkout@v3.` | The checkout upgrade arrives as context (a major version), not as a block, and Claude mentions it |
