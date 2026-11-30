@@ -10,7 +10,7 @@ the recommendation is the newest *LTS* cycle; otherwise it is the newest support
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, ClassVar
@@ -141,13 +141,16 @@ def canonical_product(name: str) -> str:
     return PRODUCT_ALIASES.get(slug, slug)
 
 
-def _parse_date(value: Any) -> date | None:
+def parse_date(value: Any) -> date | None:
     if isinstance(value, str):
         try:
             return date.fromisoformat(value[:10])
         except ValueError:
             return None
     return None
+
+
+_parse_date = parse_date
 
 
 @dataclass(frozen=True)
@@ -251,9 +254,14 @@ def sort_cycles(cycles: Iterable[Cycle]) -> list[Cycle]:
     return parseable + others
 
 
-def pick_cycles(cycles: Iterable[Cycle], today: date) -> tuple[Cycle, Cycle]:
-    """Return ``(recommended, newest)`` cycles according to the LTS-aware policy."""
-    released = [c for c in sort_cycles(cycles) if c.is_released(today)]
+def pick_cycles(
+    cycles: Iterable[Cycle], today: date, *, released_by: date | None = None
+) -> tuple[Cycle, Cycle]:
+    """Return ``(recommended, newest)`` cycles according to the LTS-aware policy.
+
+    ``released_by`` (the release-age cooldown) leaves out cycles released after that day.
+    """
+    released = [c for c in sort_cycles(cycles) if c.is_released(released_by or today)]
     if not released:
         raise RegistryError("product has no released cycles")
     supported = [c for c in released if not c.is_eol(today)] or released
@@ -293,6 +301,24 @@ def match_codename(cycles: Iterable[Cycle], word: str) -> Cycle | None:
     return None
 
 
+def cycle_summary(
+    cycles: Sequence[Cycle], today: date, *, released_by: date | None = None
+) -> tuple[str, dict[str, Any]]:
+    """The recommended version and the details that describe it (cycle, EOL, LTS...)."""
+    recommended, newest = pick_cycles(cycles, today, released_by=released_by)
+    details: dict[str, Any] = {
+        "cycle": recommended.cycle,
+        "eol": recommended.eol,
+        "lts": recommended.is_lts(today),
+    }
+    if newest.cycle != recommended.cycle:
+        details["newest"] = newest.latest or newest.cycle
+        details["newest_cycle"] = newest.cycle
+    if recommended.codename:
+        details["codename"] = recommended.codename
+    return recommended.latest or recommended.cycle, details
+
+
 def cycles_from_details(details: Mapping[str, Any]) -> list[Cycle]:
     raw = details.get("cycles")
     if not isinstance(raw, list):
@@ -323,20 +349,6 @@ class EndOfLifeRegistry(Registry):
         if not isinstance(raw, list):
             raise RegistryError("unexpected endoflife.date response")
         cycles = [c for item in raw if (c := Cycle.from_api(as_dict(item)))]
-        recommended, newest = pick_cycles(cycles, self.today)
-        details: dict[str, Any] = {
-            "cycle": recommended.cycle,
-            "eol": recommended.eol,
-            "lts": recommended.is_lts(self.today),
-            "cycles": [c.to_dict() for c in sort_cycles(cycles)[:40]],
-        }
-        if newest.cycle != recommended.cycle:
-            details["newest"] = newest.latest or newest.cycle
-            details["newest_cycle"] = newest.cycle
-        if recommended.codename:
-            details["codename"] = recommended.codename
-        return {
-            "version": recommended.latest or recommended.cycle,
-            "url": f"https://endoflife.date/{name}",
-            "details": details,
-        }
+        version, details = cycle_summary(cycles, self.today)
+        details["cycles"] = [c.to_dict() for c in sort_cycles(cycles)[:40]]
+        return {"version": version, "url": f"https://endoflife.date/{name}", "details": details}

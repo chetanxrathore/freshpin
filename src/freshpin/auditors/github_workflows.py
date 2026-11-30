@@ -10,6 +10,7 @@ Detects:
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from freshpin.auditors.base import DependencyRef, honour_ignore, unquote, with_status
@@ -47,10 +48,9 @@ def _uses_ref(path: Path, line: int, value: str, comment: str, raw: str) -> Depe
     )
     if _SHA_RE.match(ref):
         version = _COMMENT_VERSION_RE.search(comment)
-        if version is None:
-            return with_status(
-                base, "skipped", "pinned by commit SHA (add a '# vX.Y.Z' comment to track it)"
-            )
+        if version is None:  # traced back to its release by the audit, when it can be
+            bare = replace(base, spec="", sha=ref, template=f"{action}@{ref}")
+            return honour_ignore(bare, raw)
         return honour_ignore(
             DependencyRef(
                 file=path,
@@ -139,4 +139,32 @@ def parse_workflow(path: Path, text: str) -> list[DependencyRef]:
         setup = _SETUP_RE.match(raw)
         if setup:
             refs.extend(_setup_refs(path, lineno, setup.group(1), setup.group(2), raw))
-    return refs
+    style = pin_style(path, refs)
+    if not style:
+        return refs
+    return [replace(r, pin_style=style) if r.kind == "gha" else r for r in refs]
+
+
+_ZIZMOR_CONFIGS = ("zizmor.yml", "zizmor.yaml", ".github/zizmor.yml", ".github/zizmor.yaml")
+
+
+def pin_style(path: Path, refs: list[DependencyRef]) -> str:
+    """``"sha+lock"``, ``"sha"`` or ``""``: how this workflow's actions should be pinned.
+
+    SHA pins are expected when the repository has a workflow lockfile
+    (``.github/workflows/actions.lock``, which records commits), when zizmor is configured
+    (it flags any action not pinned by SHA), or when most of the file's actions are already
+    pinned by SHA. A file that pins only some (often third-party actions by SHA and
+    ``actions/*`` by tag, as GitHub's own guidance suggests) keeps its tags.
+    """
+    lock = path.parent.name == "workflows" and (path.parent / "actions.lock").is_file()
+    if lock:
+        return "sha+lock"
+    actions = [r for r in refs if r.kind == "gha"]
+    if actions and 2 * sum(1 for r in actions if r.sha) > len(actions):
+        return "sha"
+    if path.parent.name == "workflows" and path.parent.parent.name == ".github":
+        root = path.parent.parent.parent
+        if any((root / name).is_file() for name in _ZIZMOR_CONFIGS):
+            return "sha"
+    return ""

@@ -13,10 +13,15 @@ from freshpin.registries.base import (
     as_dict,
     as_str,
     clean_text,
+    to_timestamp,
 )
 from freshpin.versioning import max_version, parse_version
 
 _NAME_RE = re.compile(r"^(?:@[a-z0-9][\w.-]*/)?[a-z0-9][\w.-]*$", re.IGNORECASE)
+# npm's own documents carry no publish dates short of the full package document (7 MB for
+# react), so release dates for the cooldown come from deps.dev (Google's Open Source
+# Insights), which needs no token. Without it the newest release is used, as before.
+DEPS_DEV = "https://api.deps.dev/v3/systems/npm/packages"
 
 
 class NpmRegistry(Registry):
@@ -66,11 +71,39 @@ class NpmRegistry(Registry):
         node_engine = as_str(engines.get("node"))
         if node_engine:
             details["engines_node"] = node_engine
+        details["timeline"] = [[version, self._published(name, version, http), node_engine]]
         return {
             "version": version,
             "url": f"https://www.npmjs.com/package/{name}/v/{version}",
             "details": details,
         }
+
+    @staticmethod
+    def _published(name: str, version: str, http: HttpClient) -> int | None:
+        """When ``version`` was published, from deps.dev (one small request), if it knows."""
+        url = f"{DEPS_DEV}/{quote(name, safe='')}/versions/{quote(version, safe='')}"
+        try:
+            return to_timestamp(as_dict(http.get_json(url)).get("publishedAt"))
+        except RegistryError:
+            return None
+
+    def fetch_timeline(self, name: str, http: HttpClient) -> list[list[Any]]:
+        """Every release that is not deprecated, newest first, with its publish time.
+
+        Only needed when the latest release is too new for the cooldown. deps.dev's list is
+        a tenth of the size of npm's full package document (about 700 KB for ``next``).
+        """
+        data = as_dict(http.get_json(f"{DEPS_DEV}/{quote(name, safe='')}"))
+        rows: list[tuple[Any, list[Any]]] = []
+        for item in data.get("versions") or []:
+            entry = as_dict(item)
+            version = as_str(as_dict(entry.get("versionKey")).get("version"))
+            parsed = parse_version(version) if version else None
+            if parsed is None or entry.get("isDeprecated") is True:
+                continue
+            rows.append((parsed, [version, to_timestamp(entry.get("publishedAt")), None]))
+        rows.sort(key=lambda row: row[0], reverse=True)
+        return [row[1] for row in rows]
 
     def fetch_release(self, name: str, version: str, http: HttpClient) -> dict[str, Any] | None:
         # The ``latest`` document says nothing about other versions, and the packument that
@@ -85,4 +118,7 @@ class NpmRegistry(Registry):
         deprecated = clean_text(data.get("deprecated"))
         if deprecated:
             facts["deprecated"] = deprecated
+        node = as_str(as_dict(data.get("engines")).get("node"))
+        if node:
+            facts["engines_node"] = node  # for project-compatible suggestions
         return facts

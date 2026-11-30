@@ -229,6 +229,15 @@ def test_release_state() -> None:
         details={"versions": ["2.31.0", "2.32.0", "3.0rc1"], "yanked": {"2.31.0": "oops"}},
     )
     assert release_state(listed, v("2.32")) == ("published", "")  # PEP 440 zero padding
+    post = Resolution(
+        "pypi",
+        "x",
+        "pypi:x",
+        version="0.5.6.post4",
+        details={"versions": ["0.5.6", "0.5.6.post2", "0.5.6.post4"]},
+    )
+    assert release_state(post, v("0.5.6-2")) == ("published", "")  # an implicit post-release
+    assert release_state(post, v("0.5.6-3"))[0] == "missing"
     assert release_state(listed, v("3.0.0rc1")) == ("published", "")
     assert release_state(listed, v("2.31.0")) == ("yanked", "oops")
     assert release_state(listed, v("9.9.9")) == ("missing", "")
@@ -502,7 +511,8 @@ def test_package_json_missing_and_deprecated_pins(tmp_path: Path) -> None:
     assert found["request"].status == "ok"
     assert "deprecated: request has been deprecated" in found["request"].note
     assert found["typescript"].status == "ok" and found["vite"].status == "ok"
-    per_version = [c for c in http.calls if not c.endswith("/latest")]
+    npm = [c for c in http.calls if c.startswith("https://registry.npmjs.org/")]
+    per_version = [c for c in npm if not c.endswith("/latest")]
     assert sorted(per_version) == [
         "https://registry.npmjs.org/lodash/4.17.20",
         "https://registry.npmjs.org/next/99.0.0",

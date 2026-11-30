@@ -11,6 +11,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, ClassVar
 from urllib.parse import urlsplit
 
@@ -89,16 +90,22 @@ class HttpClient:
         *,
         accept: str,
         follow_redirects: bool = True,
+        body: bytes | None = None,
     ) -> bytes | str:
-        """GET ``url``; returns the body, or the ``Location`` (str) of an unfollowed 3xx."""
+        """GET ``url`` (POST ``body`` when given); returns the body, or the ``Location``
+        (str) of an unfollowed 3xx."""
         parts = urlsplit(url)
         if parts.scheme != "https" or not parts.hostname:
             raise HttpError(f"refusing non-HTTPS URL: {url}")
         host = parts.hostname
         request_headers = {"User-Agent": self.user_agent, "Accept": accept}
+        if body is not None:
+            request_headers["Content-Type"] = "application/json"
         if headers:
             request_headers.update(headers)
-        request = urllib.request.Request(url, headers=request_headers, method="GET")
+        request = urllib.request.Request(
+            url, data=body, headers=request_headers, method="GET" if body is None else "POST"
+        )
         last_error = "unknown error"
         with self._semaphore(host):
             for attempt in range(self.retries + 1):
@@ -141,6 +148,16 @@ class HttpClient:
         except (ValueError, UnicodeDecodeError):
             raise HttpError(f"invalid JSON from {urlsplit(url).hostname}") from None
 
+    def post_json(self, url: str, payload: Any) -> Any:
+        """POST ``payload`` as JSON and decode the JSON answer (OSV's batch API)."""
+        body = self._fetch(
+            url, None, accept="application/json", body=json.dumps(payload).encode("utf-8")
+        )
+        try:
+            return json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            raise HttpError(f"invalid JSON from {urlsplit(url).hostname}") from None
+
     def get_text(self, url: str, headers: Mapping[str, str] | None = None) -> str:
         """GET ``url`` and return the body as text."""
         body = self._fetch(url, headers, accept="*/*")
@@ -154,7 +171,7 @@ class HttpClient:
 
 # Per-version data that audits use to check exact pins. It is cached with the lookup but
 # left out of ``resolve`` output: a list of every release is noise there.
-INTERNAL_DETAILS = frozenset({"versions", "yanked", "releases"})
+INTERNAL_DETAILS = frozenset({"versions", "yanked", "releases", "timeline", "release_feed"})
 
 
 @dataclass(frozen=True)
@@ -221,6 +238,25 @@ class Registry(ABC):
         one. Raise :class:`NotFoundError` when the version is not published. ``None`` means
         the registry needs no per-version lookup."""
         return None
+
+
+def to_timestamp(text: Any) -> int | None:
+    """``2026-11-20T14:06:19Z`` (or with an offset or fraction) -> Unix seconds."""
+    if not isinstance(text, str) or not text:
+        return None
+    value = text.strip().replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        try:  # Python 3.9/3.10 reject fractions that are not 3 or 6 digits long
+            head, _, rest = value.partition(".")
+            offset = rest[next((i for i, ch in enumerate(rest) if ch in "+-"), len(rest)) :]
+            parsed = datetime.fromisoformat(head + offset)
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp())
 
 
 def as_dict(value: Any) -> dict[str, Any]:

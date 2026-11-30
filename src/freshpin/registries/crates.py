@@ -13,7 +13,9 @@ from freshpin.registries.base import (
     as_dict,
     as_str,
     clean_text,
+    to_timestamp,
 )
+from freshpin.versioning import parse_version
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
@@ -23,11 +25,15 @@ def _add_release_index(details: dict[str, Any], versions: Any, count: Any) -> No
 
     The list only counts as complete (so a pin missing from it is reported) when its
     length matches the crate's ``num_versions``. Yanks are recorded either way.
+
+    ``timeline`` lists the releases that are not yanked, newest first, with their
+    publication time and ``rust_version`` (see :mod:`freshpin.registries.cooldown`).
     """
     if not isinstance(versions, list):
         return
     nums: list[str] = []
     yanked: dict[str, str] = {}
+    rows: list[tuple[Any, list[Any]]] = []
     for item in versions:
         entry = as_dict(item)
         num = as_str(entry.get("num"))
@@ -36,10 +42,18 @@ def _add_release_index(details: dict[str, Any], versions: Any, count: Any) -> No
         nums.append(num)
         if entry.get("yanked") is True:
             yanked[num] = clean_text(entry.get("yank_message")) or ""
+            continue
+        parsed = parse_version(num)
+        if parsed is not None:
+            when = to_timestamp(entry.get("created_at"))
+            rows.append((parsed, [num, when, as_str(entry.get("rust_version"))]))
     if isinstance(count, int) and count == len(nums):
         details["versions"] = nums
     if yanked:
         details["yanked"] = yanked
+    if rows:
+        rows.sort(key=lambda row: row[0], reverse=True)
+        details["timeline"] = [row[1] for row in rows]
 
 
 class CratesRegistry(Registry):

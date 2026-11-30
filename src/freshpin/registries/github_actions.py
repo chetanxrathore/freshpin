@@ -34,6 +34,7 @@ from freshpin.registries.base import (
     RegistryError,
     as_dict,
     as_str,
+    to_timestamp,
 )
 from freshpin.versioning import max_version, parse_version
 
@@ -41,6 +42,9 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _REF_RE = re.compile(r"([0-9a-f]{40}) refs/tags/([^\s\x00^]+)(\^\{\})?")
 _HEAD_RE = re.compile(r"[0-9a-f]{40} refs/heads/([^\s\x00]+)")
 _FLOATING_RE = re.compile(r"^[vV]?\d+(?:\.\d+)?$")
+_ENTRY_RE = re.compile(r"<entry>(.*?)</entry>", re.DOTALL)
+_FEED_TAG_RE = re.compile(r'href="https://github\.com/[^"]+/releases/tag/([^"]+)"')
+_FEED_UPDATED_RE = re.compile(r"<updated>([^<]+)</updated>")
 API = "https://api.github.com"
 WEB = "https://github.com"
 
@@ -235,8 +239,33 @@ class GitHubActionsRegistry(Registry):
         }
         if refs.get(tag):
             details["sha"] = refs[tag]
+        feed = self._release_feed(name, http)
+        if feed:
+            details["release_feed"] = [[t, when, refs.get(t) or None] for t, when in feed]
         return {
             "version": tag,
             "url": f"{WEB}/{name}/releases/tag/{tag}",
             "details": details,
         }
+
+    @staticmethod
+    def _release_feed(name: str, http: HttpClient) -> list[tuple[str, int | None]]:
+        """``[(tag, released_at), ...]`` for the newest releases (about 10), from the
+        repository's public Atom feed, which needs no token and no API quota.
+
+        A feed entry's time is its last update, so an edited release looks younger than it
+        is. For the cooldown that errs on the side of waiting.
+        """
+        try:
+            text = http.get_text(f"{WEB}/{name}/releases.atom")
+        except RegistryError:
+            return []
+        out: list[tuple[str, int | None]] = []
+        for entry in _ENTRY_RE.findall(text):
+            link = _FEED_TAG_RE.search(entry)
+            updated = _FEED_UPDATED_RE.search(entry)
+            if link:
+                out.append(
+                    (unquote(link.group(1)), to_timestamp(updated.group(1) if updated else None))
+                )
+        return out

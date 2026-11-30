@@ -1,6 +1,6 @@
 # freshpin evolution plan
 
-This plan follows from the landscape research ([docs/RESEARCH.md](docs/RESEARCH.md)) and the validation runs ([docs/VALIDATION.md](docs/VALIDATION.md)). It was written on 2026-11-26 against freshpin 0.1.0.
+This plan follows from the landscape research ([docs/RESEARCH.md](docs/RESEARCH.md)) and the validation runs ([docs/VALIDATION.md](docs/VALIDATION.md)). It was written on 2026-11-26 against freshpin 0.1.0, and the road to 1.0 was agreed on 2026-11-30, after 0.2.0.
 
 ## Where freshpin stands
 
@@ -45,21 +45,63 @@ This plan follows from the landscape research ([docs/RESEARCH.md](docs/RESEARCH.
 
 ---
 
-## v0.2: "Latest, but safe" (next release)
+## Road to 1.0 (agreed 2026-11-30)
+
+freshpin 1.0 is the first release with a compatibility promise. It ships when five things are true:
+
+1. **Its advice is safe, not just new.** A recommended version has been out long enough to survive the first days after release (a cooldown), has no known vulnerability, and works with the project's own Python, Node.js or Rust version.
+2. **The hook helps without nagging.** It blocks only on problems that break the build or put it at risk, and on upgrades that are safe to apply. Upgrades that need judgement reach the agent as context.
+3. **Teams can configure it** in `pyproject.toml` or `.freshpin.toml`, not only with inline comments.
+4. **Its interfaces are frozen:** CLI flags, exit codes, the agent output format, a versioned `--json` schema and the hook's behaviour, with a changelog and a deprecation policy.
+5. **It is proven on every platform:** Linux, macOS and Windows on every supported Python, live accuracy checked nightly, and the real-repository audit and the A/B agent eval re-run on a release candidate.
+
+It gets there in three steps: 0.3, then 0.4, then a release candidate that is validated before 1.0.0. Everything under [After 1.0](#after-10) comes in 1.x releases.
+
+### 0.3: "Latest, but safe"
 
 The goal is to answer the strongest objection from security vendors and classic bots: the newest version is not always the safest.
 
-| # | Feature | Why (evidence) | Notes |
+| # | Feature | Why (evidence) | Done when |
 |---|---|---|---|
-| 1 | **Release-age cooldown** (`--min-age 3d`, default 3 days for hooks) | Dependabot (3 days by default since 2026-07-14), Renovate presets, npm/pnpm/uv/Poetry/pip all added cooldowns in 2025–26. 8 of 10 studied supply-chain attacks were exploited within a week. | Needs release timestamps: PyPI `upload_time`, npm `time`, crates `created_at`, GitHub `published_at`. Recommend the newest version older than the cooldown. |
-| 2 | **Vulnerability-aware latest** via [OSV](https://osv.dev) (`--safe`) | 36.7–55.7% of model-chosen versions carried CVEs. | One batched OSV query per audit. Flag pinned versions with known vulnerabilities even when they are current. |
-| 3 | **Non-existent and yanked version detection** *(shipped)* | 11.2% of model-written versions don't exist on PyPI. Endor Labs reports 34%. | Exact pins (`==`/`===`, npm and Poetry exact versions, Cargo `=`) are checked against the registry's published versions. Two new statuses, `missing` and `yanked`, are reported at every `--level`, listed by `--format agent` and the hook, and fail `--fail-on-outdated`. `yanked` covers PyPI and crates.io yanks, and npm versions that are `deprecated` while the latest release is not. PyPI and crates.io reuse the package response, so there is no extra request. npm costs one cached per-version lookup per exact pin that isn't the latest release. A pin missing from a cached list is re-checked live before it is reported. The suggested fix stays on the pin's release line (same major, or same minor on `0.x`) when that line has another release. Pins that may install from a private index or source (requirements index options, uv sources and indexes, Poetry sources) are not checked. A GitHub Action ref that doesn't exist now reports `missing` too. |
-| 4 | **Project-compatible "latest"** | `uv tree --outdated` picks fastapi 0.162.5 rather than 0.165.0 because 0.162.6+ requires Python 3.11+. | Filter candidates by `requires_python`, npm `engines.node` and Cargo `rust-version` before recommending. |
-| 5 | **Audit Bash install commands** *(partly shipped: shell file writes and manifest-editing `install`/`add`; remaining: manifest-less `pip install x==`, `npx`/`uvx`)* | yul's benchmark missed `npm install x@1` run through Bash. A January 2026 incident shows hallucinated `npx` commands spreading to 237+ repos. | Add a PostToolUse `Bash` matcher that parses `pip/uv/poetry add`, `npm/pnpm/yarn add`, `cargo add`, `go get` and `docker pull`. |
-| 6a | **Tiered hook severity** | pinright measured 5.9–7.5 agent turns per task with a blocking hook vs 4.0–4.3 without, and Version Sentinel backed away from blocking. | Block only on EOL, missing, vulnerable or constraint-excluded versions. Add plain context for routine major bumps. Offer "latest within current major". |
-| 6 | **GitHub Actions lockfile and pin-style awareness** | GitHub workflow lockfiles (`actions.lock`) became generally available on 2026-10-28, SHA pinning is now enforceable by policy, and zizmor defaults to SHA pins. | Detect the repo's pin style and suggest the same style. When `actions.lock` exists, tell the agent to relock. |
+| 1 | **Release-age cooldown** (`--min-age`, default 3 days, `0` turns it off) *(done)* | Dependabot (3 days by default since 2026-07-14), Renovate presets, npm/pnpm/uv/Poetry/pip all added cooldowns in 2025–26. 8 of 10 studied supply-chain attacks were exploited within a week. | Suggestions never name a release younger than the cooldown, for PyPI, npm, crates.io and GitHub Actions. A pin that is already newer is not flagged for it. Dates come from PyPI upload times and crates.io `created_at` (both already downloaded), GitHub's release feed (no API quota) and deps.dev for npm, whose own documents carry no dates short of the full package document (7 MB for `react`). When no date is known, the newest release is used. Runtime and database cycles wait too. |
+| 2 | **Vulnerability check** via [OSV](https://osv.dev) *(done; GitHub Actions excluded, as OSV can't match their versions)* | 36.7–55.7% of model-chosen versions carried CVEs. | One batched OSV query per audit. An exact pin (or a full-version action tag) with a known advisory gets a new `vulnerable` status that names the advisories, even when it is current. Suggestions skip versions with known advisories where the version list allows. If OSV can't be reached, the pin is listed as unverified, never blocked. |
+| 4 | **Project-compatible "latest"** *(done)* | `uv tree --outdated` picks fastapi 0.162.5 rather than 0.165.0 because 0.162.6+ requires Python 3.11+. | Suggestions respect the project's `requires-python` (against each PyPI release's `requires_python`), Cargo `rust-version` (against crates.io `rust_version`) and `engines.node` (against npm `engines.node`). The note names the newer release the project can't use yet. |
+| 6a | **Tiered hook severity** *(done)* | pinright measured 5.9–7.5 agent turns per task with a blocking hook vs 4.0–4.3 without, and Version Sentinel backed away from blocking. | The hook blocks on `missing`, `yanked`, `vulnerable` and end-of-life findings, and on upgrades within the current major version, which are safe to apply. Major-version upgrades and stale floors reach the agent as context, with the "newest in the current major" alternative. |
+| 5 | **The rest of the shell commands** *(done; shell file writes and manifest-editing `install`/`add` shipped in 0.1)* | yul's benchmark missed `npm install x@1` run through Bash. A January 2026 incident shows hallucinated `npx` commands spreading to 237+ repos. | `pip install x==1.0` and `uv pip install` without a manifest, `npx`/`pnpm dlx`/`yarn dlx`/`bunx` with `pkg@version`, and `uvx`/`pipx run` with `pkg==version` are checked for missing, yanked, vulnerable and outdated versions, and reported as context. |
+| 6 | **GitHub Actions pin style and lockfiles** *(done)* | GitHub workflow lockfiles (`actions.lock`) became generally available on 2026-10-28, SHA pinning is now enforceable by policy, and zizmor defaults to SHA pins. | When most of a workflow's actions are pinned by SHA, `.github/workflows/actions.lock` exists, or zizmor is configured, suggestions are `@<sha> # vX.Y.Z`. With a lockfile, the agent is told to regenerate it. A bare SHA from the latest or one of the last ten releases is mapped back to its tag. |
 
-## v0.3: "Every agent, every surface"
+### 0.4: "Configurable, cross-platform, committed"
+
+| # | Feature | Done when |
+|---|---|---|
+| 21 | **Config file** (`[tool.freshpin]` in `pyproject.toml`, or `.freshpin.toml`) | Level, cooldown, ignore list, excluded paths, floor checks, vulnerability check and hook mode can be set per project, with per-ecosystem overrides. Command-line flags override the file, and the file overrides environment defaults. Python 3.9 and 3.10 have no `tomllib`, so a small parser covers the subset the file uses. |
+| C1 | **A frozen contract** | `--json` output carries a `schema_version` and a JSON Schema in `docs/`. Exit codes, the agent output line format and the hook's block/context rules are documented as stable. `CHANGELOG.md` exists, and the deprecation policy is written down: a flag or field is deprecated with a warning for at least one minor release, and nothing is removed within 1.x. |
+| W1 | **Windows support** | The test suite runs on Windows in CI. The hook works under Git Bash, which Claude Code uses on Windows, and the bundled launcher finds a Python there. Paths in the output use the platform's form. |
+
+### 1.0.0rc1, then 1.0.0: "Proven"
+
+| # | Check | Done when |
+|---|---|---|
+| 25 | **Nightly live accuracy** | A scheduled workflow runs `validation/accuracy.py` against independent sources and fails on any mismatch or on a suggested Docker tag or `uses:` ref that doesn't exist. |
+| T1 | **Deeper tests** | Property-based tests (Hypothesis, a dev-only dependency) for version parsing, constraint rewriting and the TOML subset parser. CI fails below the current branch coverage. |
+| T2 | **Hook speed budget** | With a warm cache, the hook finishes a typical manifest edit within a fixed budget, measured in CI. |
+| T3 | **Installed-plugin test** | On macOS and Windows, freshpin is installed from the GitHub marketplace into a clean Claude Code setup and checked on a fixture project, using a written checklist. |
+| 24 | **Validation on the release candidate** | The 18-repository corpus audit and the A/B agent eval are re-run on 1.0.0rc1, the eval on at least two models, and `docs/VALIDATION.md` is updated with the results. |
+
+1.0.0 is tagged once 1.0.0rc1 has been out for a week with no correctness bug reported.
+
+### Shipped
+
+| Release | # | Feature |
+|---|---|---|
+| 0.2.0 (2026-11-27) | 3 | **Non-existent and yanked version detection.** Exact pins (`==`/`===`, npm and Poetry exact versions, Cargo `=`) are checked against the registry's published versions. Two new statuses, `missing` and `yanked`, are reported at every `--level`, listed by `--format agent` and the hook, and fail `--fail-on-outdated`. `yanked` covers PyPI and crates.io yanks, and npm versions that are `deprecated` while the latest release is not. PyPI and crates.io reuse the package response, so there is no extra request. npm costs one cached per-version lookup per exact pin that isn't the latest release. A pin missing from a cached list is re-checked live before it is reported. The suggested fix stays on the pin's release line (same major, or same minor on `0.x`) when that line has another release. Pins that may install from a private index or source (requirements index options, uv sources and indexes, Poetry sources) are not checked. A GitHub Action ref that doesn't exist now reports `missing` too. |
+| 0.1.0 (2026-11-26) | 5 (part) | Shell file writes and manifest-editing `install`/`add` commands are audited by the hook. |
+
+## After 1.0
+
+These come in 1.x releases, in roughly this order.
+
+### Every agent, every surface
 
 | # | Feature | Notes |
 |---|---|---|
@@ -71,7 +113,7 @@ The goal is to answer the strongest objection from security vendors and classic 
 | 11a | **Session-start summary and subagent coverage** | A `SessionStart` hook summarises what is already outdated, and hooks also cover files written by subagents. safer-dependencies and agent-versions already do both. |
 | 11b | **Scan agent instructions for install commands** | Flag `npx`/`uvx`/`pip install` lines in `SKILL.md`, `AGENTS.md` and `CLAUDE.md` that name missing or stale packages. The react-codeshift incident spread through skill files. |
 
-## v0.4: "More of the stack"
+### More of the stack
 
 | # | Feature | Source |
 |---|---|---|
@@ -83,22 +125,20 @@ The goal is to answer the strongest objection from security vendors and classic 
 | 17 | Kubernetes manifests and `pre-commit` `rev:` fields | Same image and GitHub resolvers |
 | 18 | endoflife.date **API v1** | 490 products. Use `isLts`/`isEol` and its `pkg:docker/...` identifiers to map images to products automatically instead of keeping a hand-written table. |
 
-## v0.5: "Fix, don't just flag"
+### Fix, don't just flag
 
 | # | Feature | Notes |
 |---|---|---|
 | 19 | **`freshpin audit --fix`** | Apply suggestions in place while preserving formatting and comments. The `template` model already knows each declaration's exact text. |
 | 20 | `--diff` and interactive mode | Review before writing. |
-| 21 | **Config file** (`[tool.freshpin]` in pyproject or `.freshpin.toml`) | Ignore lists, level, cooldown, per-ecosystem policy (strict / library / LTS-only), excluded paths. |
 | 22 | **Respect existing bot config** | Read `renovate.json` / `dependabot.yml` ignore rules, cooldowns and allowed versions so freshpin never fights the repo's bot. |
 | 23 | Monorepo awareness | Workspaces (npm/pnpm/yarn, Cargo, uv), catalog versions, `workspace:` references. |
 
-## v1.0: "Proven and trusted"
+### Trust and reach
 
 | # | Feature | Notes |
 |---|---|---|
-| 24 | **Published benchmark** | Run the `evals/` A/B suite across several models every release and publish the score deltas. This would be the first public measurement for GitHub Actions and Docker staleness; no study measures those today. |
-| 25 | Nightly live-accuracy CI | `validation/accuracy.py` against independent sources. Fail on any mismatch or unpublished Docker tag. |
+| 24 | **Published benchmark** | Run the `evals/` A/B suite across several models every release and publish the score deltas. This would be the first public measurement for GitHub Actions and Docker staleness; no study measures those today. (1.0 re-runs the eval once, on the release candidate.) |
 | 26 | Release provenance | PyPI Trusted Publishing with PEP 740 and GitHub build-provenance attestations is in place (`.github/workflows/release.yml`). Still to do: signed tags and an SBOM. |
 | 27 | Docs site and listing in the Claude Code plugin directory | Use the icon and validator-clean manifest already in place. |
 | 28 | Caching upgrades | ETags / `If-None-Match` and a shared, opt-in team cache. Strictly no telemetry. |
@@ -114,9 +154,11 @@ These areas already have strong owners. freshpin should integrate with them rath
 
 ---
 
-## Known limitations today (v0.1)
+## Known limitations today (0.3)
 
-- **The newest stable version is recommended without a release-age cooldown or vulnerability check.** Planned for v0.2, items 1 and 2.
+- **Vulnerabilities in GitHub Actions** are not checked: OSV records their advisories but can't match a version query against them.
+- **npm version history** for the cooldown and for compatible suggestions comes from deps.dev, and compatible npm suggestions try at most 8 releases. Without deps.dev, the newest release is used.
+- **A GitHub release's date** is its last edit, from the release feed, so an edited release waits longer than its age. A bare commit SHA is traced back only when it is the latest release or one of the last ten.
 - **Stale floors on libraries:** a lower bound a breaking release behind (`packaging>=20`) is reported by default. Libraries should use `--no-floor-check`.
 - **Docker coverage:** only images that map to an endoflife.date product are evaluated (about 60 images). Other images are listed as skipped.
 - **Registry coverage:** suggested tags are verified to exist on Docker Hub, and suggested GitHub Action refs against the repository's tags and branches. Exact package pins are checked against PyPI, npm and crates.io (`missing`, `yanked`). Not yet checked:

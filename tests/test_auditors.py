@@ -235,10 +235,26 @@ def test_workflow_parsing() -> None:
     assert not any(r.current.startswith("./") for r in refs)
 
 
-def test_workflow_sha_without_comment_is_skipped(tmp_path: Path) -> None:
+def test_workflow_sha_without_comment_is_traced_to_its_release(tmp_path: Path) -> None:
     text = "steps:\n  - uses: actions/checkout@" + "a" * 40 + "\n"
     (ref,) = parse_workflow(tmp_path / "ci.yml", text)
-    assert ref.static_status == "skipped" and "SHA" in ref.note
+    assert ref.needs_lookup and ref.sha == "a" * 40 and ref.spec == ""
+    feed = [["v5.0.0", 1, "b" * 40], ["v4.2.2", 1, "a" * 40]]
+    res = Resolution(
+        "gha",
+        "actions/checkout",
+        "gha:actions/checkout",
+        version="v5.0.0",
+        details={"sha": "b" * 40, "release_feed": feed},
+    )
+    found = evaluate(ref, res)
+    assert (found.status, found.current) == (
+        "outdated",
+        "actions/checkout@" + "a" * 40 + " # v4.2.2",
+    )
+    assert found.suggested == "actions/checkout@" + "b" * 40 + " # v5.0.0"
+    unknown = evaluate(ref, Resolution("gha", "actions/checkout", "q", version="v5.0.0"))
+    assert unknown.status == "skipped" and "SHA" in unknown.note
 
 
 def test_dockerfile_parsing() -> None:

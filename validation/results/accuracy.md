@@ -1,4 +1,4 @@
-# freshpin live accuracy check (2026-11-26 11:44 GMT)
+# freshpin live accuracy check (2026-11-30 16:22 GMT)
 
 | Ecosystem | Checked | Match | Mismatch | n/a |
 |---|---|---|---|---|
@@ -10,7 +10,7 @@
 | docker tags exist | 43 | 43 | 0 | 0 |
 | `uses:` refs exist | 22 | 22 | 0 | 0 |
 
-Elapsed: 18.7s
+Elapsed: 23.3s
 
 ## Differences and gaps
 
@@ -28,12 +28,12 @@ None.
 | pypi | numpy | 2.5.5 | 2.5.5 | match |
 | pypi | pandas | 3.1.1 | 3.1.1 | match |
 | pypi | sqlalchemy | 2.1.9 | 2.1.9 | match |
-| pypi | httpx | 0.28.1 | 0.28.1 | match |
-| pypi | uvicorn | 0.54.0 | 0.54.0 | match |
+| pypi | httpx | 0.29.0 | 0.29.0 | match |
+| pypi | uvicorn | 0.55.0 | 0.55.0 | match |
 | pypi | pytest | 9.2.0 | 9.2.0 | match |
 | pypi | ruff | 0.17.6 | 0.17.6 | match |
 | pypi | mypy | 2.4.1 | 2.4.1 | match |
-| pypi | boto3 | 1.44.12 | 1.44.12 | match |
+| pypi | boto3 | 1.44.15 | 1.44.15 | match |
 | pypi | celery | 5.7.0 | 5.7.0 | match |
 | pypi | redis | 8.2.0 | 8.2.0 | match |
 | pypi | langchain | 1.5.2 | 1.5.2 | match |
@@ -55,7 +55,7 @@ None.
 | npm | vite | 8.4.0 | 8.4.0 | match |
 | npm | express | 5.3.0 | 5.3.0 | match |
 | npm | @types/node | 26.6.11 | 26.6.11 | match |
-| npm | eslint | 10.15.0 | 10.15.0 | match |
+| npm | eslint | 10.16.0 | 10.16.0 | match |
 | npm | prettier | 3.10.1 | 3.10.1 | match |
 | npm | tailwindcss | 4.3.5 | 4.3.5 | match |
 | npm | zod | 4.6.7 | 4.6.7 | match |
@@ -69,7 +69,7 @@ None.
 | npm | esbuild | 0.28.2 | 0.28.2 | match |
 | npm | astro | 7.4.13 | 7.4.13 | match |
 | npm | @sveltejs/kit | 3.4.1 | 3.4.1 | match |
-| npm | nuxt | 4.7.0 | 4.7.0 | match |
+| npm | nuxt | 4.7.1 | 4.7.1 | match |
 | crates | serde | 1.0.229 | 1.0.229 | match |
 | crates | tokio | 1.54.1 | 1.54.1 | match |
 | crates | reqwest | 0.13.5 | 0.13.5 | match |
@@ -104,18 +104,18 @@ None.
 | gha | astral-sh/setup-uv | v10.4.0 | v10.4.0 | match |
 | gha | github/codeql-action | v4.39.5 | v4.39.5 | match |
 | gha | pypa/gh-action-pypi-publish | v1.14.3 | v1.14.3 | match |
-| gha | softprops/action-gh-release | v3.0.4 | v3.0.4 | match |
+| gha | softprops/action-gh-release | v3.0.5 | v3.0.5 | match |
 | gha | peaceiris/actions-gh-pages | v4.1.0 | v4.1.0 | match |
 | gha | codecov/codecov-action | v7.1.1 | v7.1.1 | match |
 | gha | dtolnay/rust-toolchain | v1 | v1 | match |
 | gha | pnpm/action-setup | v6.1.1 | v6.1.1 | match |
 | gha | aws-actions/configure-aws-credentials | v6.3.1 | v6.3.1 | match |
 | gha | actions/attest-build-provenance | v4.2.2 | v4.2.2 | match |
-| gha | ruby/setup-ruby | v1.345.0 | v1.345.0 | match |
+| gha | ruby/setup-ruby | v1.346.0 | v1.346.0 | match |
 | eol | python | 3.15.2 | 3.15.2 | match |
 | eol | nodejs | 26.13.1 | 26.13.1 | match |
 | eol | go | 1.27.4 | 1.27.4 | match |
-| eol | rust | 1.100.0 | 1.100.0 | match |
+| eol | rust | 1.100.1 | 1.100.1 | match |
 | eol | postgresql | 19.0 | 19.0 | match |
 
 | Docker image | Suggested tag | Exists |

@@ -11,11 +11,13 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, TextIO
 
 from freshpin.auditors.base import FLAGGED
+from freshpin.auditors.compat import compat_note
 from freshpin.registries.base import Resolution
+from freshpin.registries.cooldown import cooldown_note
 from freshpin.registries.endoflife import OFFICIAL_IMAGES
 
 if TYPE_CHECKING:
-    from freshpin.auditors import AuditReport
+    from freshpin.auditors import AuditReport, Finding
 
 FORMATS = ("table", "json", "agent")
 
@@ -84,6 +86,12 @@ def resolution_hints(res: Resolution) -> list[str]:
         hints.append(f"DEPRECATED: {d['deprecated']}")
     if d.get("prerelease_only"):
         hints.append("only pre-releases are published")
+    held = cooldown_note(res)
+    if held:
+        hints.append(held)
+    fitted = compat_note(res)
+    if fitted:
+        hints.append(fitted)
     if res.stale:
         hints.append("stale cache (offline)")
     return hints
@@ -138,37 +146,46 @@ def _summary_line(report: AuditReport) -> str:
     return f"{len(report.findings)} checked in {files} file{'s' if files != 1 else ''}: {detail}"
 
 
-def format_audit_agent(report: AuditReport) -> str:
-    """Ultra-compact, instruction-style output for LLM agents."""
-    flagged = report.flagged
-    checked = len(report.findings)
-    lines: list[str] = []
-    if flagged:
-        tally = Counter(f.status for f in flagged)
-        if set(tally) == {"outdated"}:
-            lines.append(
-                f"freshpin: {len(flagged)} outdated of {checked} checked"
-                " - upgrade to the latest stable versions:"
-            )
-        else:
-            kinds = ", ".join(f"{tally[s]} {s}" for s in FLAGGED if tally[s])
-            lines.append(
-                f"freshpin: {len(flagged)} to fix of {checked} checked ({kinds})"
-                " - use the versions shown:"
-            )
-        for f in flagged:
-            # outdated lines carry the bump size; missing/yanked lines say what is wrong,
-            # plus the bump size when the fix is an upgrade ([missing, major])
-            tags: list[str] = [f.status] if f.status != "outdated" else []
-            tags += [f.bump] if f.bump else []
-            tail = f" [{', '.join(tags)}]" if tags else ""
-            if f.note:
-                tail += f" {f.note}"
-            lines.append(
-                f"{f.location(report.base)} | {f.current} -> {f.suggested or f.latest}{tail}"
-            )
-    else:
-        lines.append(f"freshpin: OK - {len(report.findings)} checked, none outdated.")
+def _fix_text(finding: Finding) -> str:
+    if finding.suggested:
+        return finding.suggested
+    if finding.status == "vulnerable":
+        return "no fix yet"
+    if finding.status == "missing" and not finding.latest:
+        return "remove it"  # the package itself doesn't exist
+    return finding.latest or "?"
+
+
+def _header(flagged: Sequence[Finding], checked: int) -> str:
+    tally = Counter(f.status for f in flagged)
+    if set(tally) == {"outdated"}:
+        return (
+            f"freshpin: {len(flagged)} outdated of {checked} checked"
+            " - upgrade to the latest stable versions:"
+        )
+    kinds = ", ".join(f"{tally[s]} {s}" for s in FLAGGED if tally[s])
+    return (
+        f"freshpin: {len(flagged)} to fix of {checked} checked ({kinds}) - use the versions shown:"
+    )
+
+
+def _finding_lines(findings: Sequence[Finding], report: AuditReport) -> list[str]:
+    lines = []
+    for f in findings:
+        # outdated lines carry the bump size; other statuses say what is wrong, plus the
+        # bump size when the fix is an upgrade ([missing, major])
+        tags: list[str] = [f.status] if f.status != "outdated" else []
+        tags += [f.bump] if f.bump else []
+        tail = f" [{', '.join(tags)}]" if tags else ""
+        if f.note:
+            tail += f" {f.note}"
+        lines.append(f"{f.location(report.base)} | {f.current} -> {_fix_text(f)}{tail}")
+    return lines
+
+
+def _trailer(report: AuditReport) -> list[str]:
+    """``unverified:`` and ``error:`` lines."""
+    lines = []
     unverified = [
         f"{f.ref.ecosystem}:{f.ref.name} {f.note}" for f in report.findings if f.status == "error"
     ] + [
@@ -180,13 +197,57 @@ def format_audit_agent(report: AuditReport) -> str:
         more = f" (+{len(unverified) - 5} more)" if len(unverified) > 5 else ""
         lines.append(f"unverified: {'; '.join(unverified[:5])}{more}")
     lines.extend(f"error: {e}" for e in report.errors)
-    return "\n".join(lines)
+    return lines
+
+
+def format_audit_agent(report: AuditReport) -> str:
+    """Ultra-compact, instruction-style output for LLM agents."""
+    flagged = report.flagged
+    if flagged:
+        lines = [_header(flagged, len(report.findings)), *_finding_lines(flagged, report)]
+    else:
+        lines = [f"freshpin: OK - {len(report.findings)} checked, none outdated."]
+    return "\n".join([*lines, *_trailer(report)])
+
+
+HookKind = str  # "fix" (blocks), "optional" or "unverified" (context only)
+
+
+def format_hook(report: AuditReport, *, strict: bool = False) -> tuple[str, HookKind] | None:
+    """What the hook tells the agent, and how firmly.
+
+    Findings that need a change now (see :attr:`Finding.urgent`) are listed first and make
+    the hook block. Major-version upgrades follow as optional; alone, they are passed on
+    as context. ``strict`` treats every finding as urgent (the 0.2 behaviour).
+    """
+    flagged = report.flagged
+    urgent = [f for f in flagged if strict or f.urgent]
+    optional = [f for f in flagged if f not in urgent]
+    checked = len(report.findings)
+    if urgent:
+        lines = [_header(urgent, checked), *_finding_lines(urgent, report)]
+        if optional:
+            lines.append("Optional major-version upgrades (apply them if the project is ready):")
+            lines.extend(_finding_lines(optional, report))
+        return "\n".join([*lines, *_trailer(report)]), "fix"
+    if optional:
+        count = len(optional)
+        lines = [
+            f"freshpin: {count} major-version upgrade{'s' if count != 1 else ''} available"
+            f" of {checked} checked (optional):",
+            *_finding_lines(optional, report),
+        ]
+        return "\n".join([*lines, *_trailer(report)]), "optional"
+    if report.unconfirmed:
+        return format_audit_agent(report), "unverified"
+    return None
 
 
 _STATUS_COLOR = {
     "outdated": "red",
     "missing": "red",
     "yanked": "red",
+    "vulnerable": "red",
     "error": "yellow",
     "ok": "green",
     "unpinned": "cyan",

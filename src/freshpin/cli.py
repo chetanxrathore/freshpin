@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import TextIO
 
 from freshpin import __version__
-from freshpin.auditors import audit_paths
+from freshpin.auditors import FitToProject, audit_paths, folder_runtimes
+from freshpin.auditors.base import DependencyRef
+from freshpin.auditors.compat import Runtimes
 from freshpin.cache import Cache, parse_duration
 from freshpin.registries import (
     DOCKER_ALIASES,
@@ -34,6 +36,7 @@ from freshpin.report import (
     use_color,
     write,
 )
+from freshpin.versioning import parse_version
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -78,6 +81,14 @@ def _add_lookup_options(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="skip checking that suggested Docker tags exist on Docker Hub",
     )
+    parser.add_argument(
+        "--min-age",
+        type=_duration,
+        default=None,
+        metavar="DURATION",
+        help="release-age cooldown: never recommend a release younger than this "
+        "(default 3d, or $FRESHPIN_MIN_AGE; 0 turns it off)",
+    )
 
 
 def build_resolver(args: argparse.Namespace) -> Resolver:
@@ -87,6 +98,7 @@ def build_resolver(args: argparse.Namespace) -> Resolver:
         cache=Cache(ttl=args.ttl, enabled=not args.no_cache),
         include_pre=args.pre,
         offline=args.offline,
+        min_age=args.min_age,
     )
 
 
@@ -113,6 +125,20 @@ def build_parser() -> argparse.ArgumentParser:
     resolve.add_argument(
         "--ecosystem", "-e", default=None, help="default ecosystem for bare package names"
     )
+    runtime = resolve.add_argument_group(
+        "project runtimes",
+        "Suggest the newest release that runs on the project's lowest supported runtime. "
+        "By default these are read from pyproject.toml, package.json and Cargo.toml in the "
+        "current directory.",
+    )
+    runtime.add_argument("--python", metavar="VERSION", help="lowest Python the project supports")
+    runtime.add_argument("--node", metavar="VERSION", help="lowest Node.js the project supports")
+    runtime.add_argument("--rust", metavar="VERSION", help="lowest Rust the project supports")
+    runtime.add_argument(
+        "--any-runtime",
+        action="store_true",
+        help="ignore the project's runtimes and resolve the newest release",
+    )
     _add_output_options(resolve)
     _add_lookup_options(resolve)
 
@@ -128,7 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument(
         "--fail-on-outdated",
         action="store_true",
-        help="exit with status 1 if anything is outdated, missing or yanked (for CI and hooks)",
+        help="exit with status 1 if anything is outdated, missing, yanked or vulnerable "
+        "(for CI and hooks)",
     )
     audit.add_argument(
         "--level",
@@ -144,6 +171,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="library mode: only report constraints that exclude the latest release, "
         "not ranges whose lower bound is merely old",
+    )
+    audit.add_argument(
+        "--no-vuln-check",
+        action="store_true",
+        help="skip the OSV check for known vulnerabilities in exact pins",
     )
     audit.add_argument(
         "--ignore",
@@ -179,12 +211,49 @@ def cmd_resolve(args: argparse.Namespace, out: TextIO) -> int:
     queries = [s for s in slots if isinstance(s, Query)]
     resolver = build_resolver(args)
     resolved = resolver.resolve_queries(queries)
+    if not args.any_runtime:
+        resolved = fit_to_runtimes(resolved, resolver, cli_runtimes(args))
     if not args.no_verify:
         resolved = verify_docker_hints(resolved, resolver)
     iterator = iter(resolved)
     results = [next(iterator) if isinstance(s, Query) else s for s in slots]
     write(format_resolutions(results, args.format, color=use_color(out)), out)
     return EXIT_OK if all(r.ok for r in results) else EXIT_FINDINGS
+
+
+def cli_runtimes(args: argparse.Namespace, folder: Path | None = None) -> Runtimes:
+    """Runtime floors from ``--python``/``--node``/``--rust``, else from the project files in
+    the current directory."""
+    found = folder_runtimes(folder or Path.cwd())
+    flags = {
+        k: parse_version(v) for k, v in vars(args).items() if k in ("python", "node", "rust") and v
+    }
+    return replace(found, **{k: v for k, v in flags.items() if v is not None})
+
+
+def fit_to_runtimes(
+    results: list[Resolution], resolver: Resolver, runtimes: Runtimes
+) -> list[Resolution]:
+    """Each package moved back to the newest release that runs on ``runtimes``."""
+    if runtimes == Runtimes():
+        return results
+    fit = FitToProject(resolver)
+    out = []
+    for res in results:
+        ref = DependencyRef(
+            file=Path(),
+            line=0,
+            ecosystem=res.ecosystem,
+            name=res.name,
+            spec="",
+            kind="pep508" if res.ecosystem == "pypi" else "npm",
+            display_name=res.name,
+            template="{spec}",
+        )
+        fitted = fit(ref, res, runtimes) if res.ok else res
+        out.append(fitted if fitted is not None else res)
+    resolver.cache.flush()
+    return out
 
 
 def verify_docker_hints(results: list[Resolution], resolver: Resolver) -> list[Resolution]:
@@ -217,6 +286,7 @@ def cmd_audit(args: argparse.Namespace, out: TextIO) -> int:
         exclude=args.exclude,
         verify_tags=not args.no_verify,
         check_floors=not args.no_floor_check,
+        check_vulns=not args.no_vuln_check,
     )
     write(format_audit(report, args.format, color=use_color(out), show_all=args.all), out)
     if not report.files and report.errors:

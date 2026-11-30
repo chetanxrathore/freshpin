@@ -97,9 +97,34 @@ def eol_cycle(cycle: str, latest: str, *, eol: str | bool = FUTURE, **extra: Any
     return item
 
 
+OSV_BATCH = "https://api.osv.dev/v1/querybatch"
+
+
+def osv_answer(vulns: Mapping[str, list[str]]) -> Callable[[Any], dict[str, Any]]:
+    """An OSV batch route: ``{"pypi:requests@2.0.0": ["GHSA-x"]}`` -> its answer."""
+    ecosystems = {"PyPI": "pypi", "npm": "npm", "crates.io": "crates"}
+
+    def answer(payload: Any) -> dict[str, Any]:
+        results = []
+        for query in payload["queries"]:
+            package = query["package"]
+            key = f"{ecosystems[package['ecosystem']]}:{package['name']}@{query['version']}"
+            ids = vulns.get(key, [])
+            results.append(
+                {"vulns": [{"id": i, "modified": "2026-11-01T00:00:00Z"} for i in ids]}
+                if ids
+                else {}
+            )
+        return {"results": results}
+
+    return answer
+
+
 def world() -> dict[str, Any]:
     """URL -> JSON payload (or an exception instance to raise)."""
     return {
+        # --- OSV: no known vulnerabilities unless a test says otherwise ------------
+        OSV_BATCH: osv_answer({}),
         # --- PyPI ---------------------------------------------------------------
         "https://pypi.org/pypi/fastapi/json": pypi(
             "0.100.0", "0.110.0", "0.121.2", "0.121.3", "0.122.0rc1"
@@ -306,6 +331,7 @@ class FakeHttp(HttpClient):
         self.routes: dict[str, Any] = dict(world() if routes is None else routes)
         self.calls: list[str] = []
         self.headers: list[Mapping[str, str]] = []
+        self.posts: list[tuple[str, Any]] = []
 
     def _route(self, url: str, headers: Mapping[str, str] | None) -> Any:
         self.calls.append(url)
@@ -325,6 +351,18 @@ class FakeHttp(HttpClient):
 
     def get_json(self, url: str, headers: Mapping[str, str] | None = None) -> Any:
         return self._route(url, headers)
+
+    def post_json(self, url: str, payload: Any) -> Any:
+        """A route for a POST is a callable that receives the payload (or a fixed answer)."""
+        self.posts.append((url, copy.deepcopy(payload)))
+        value = self.routes.get(url)
+        if value is None:
+            self.calls.append(url)
+            raise NotFoundError(f"not found ({url})")
+        self.calls.append(url)
+        if isinstance(value, BaseException):
+            raise value
+        return value(payload) if callable(value) else copy.deepcopy(value)
 
     def get_text(self, url: str, headers: Mapping[str, str] | None = None) -> str:
         value = self._route(url, headers)
@@ -363,7 +401,7 @@ def patch_http(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeHttp]:
 
     def install(routes: Mapping[str, Any] | None = None) -> FakeHttp:
         fake = FakeHttp(routes)
-        for method in ("get_json", "get_text", "get_redirect"):
+        for method in ("get_json", "get_text", "get_redirect", "post_json"):
             monkeypatch.setattr(
                 HttpClient,
                 method,

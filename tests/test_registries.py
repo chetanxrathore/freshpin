@@ -214,7 +214,7 @@ def test_npm_latest_and_scoped_packages(fake_http: FakeHttp) -> None:
     reg = NpmRegistry()
     assert reg.fetch("react", fake_http)["version"] == "19.2.0"
     assert reg.fetch("@types/node", fake_http)["version"] == "24.10.0"
-    assert fake_http.calls[-1] == "https://registry.npmjs.org/@types%2Fnode/latest"
+    assert "https://registry.npmjs.org/@types%2Fnode/latest" in fake_http.calls  # scope kept
 
 
 def test_npm_prerelease_latest_tag_falls_back_to_stable() -> None:

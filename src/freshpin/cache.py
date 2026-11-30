@@ -25,7 +25,9 @@ CACHE_FILENAME = "cache.json"
 # 2: GitHub entries carry the repository's floating refs ("floating", "refs_complete").
 # 3: PyPI and crates.io entries carry every published and yanked version ("versions",
 #    "yanked"), so exact pins can be checked; npm per-version facts ("release:" keys).
-_SCHEMA_VERSION = 3
+# 4: release dates for the cooldown ("timeline" on PyPI, crates.io and npm entries,
+#    "release_feed" on GitHub entries).
+_SCHEMA_VERSION = 4
 # Entries this old (or older than the TTL, if that is longer) are dropped when the cache is
 # written. Expired entries are kept that long only as an offline fallback. Without a limit
 # the file, which every hook run reads, would grow with every package ever looked up, and

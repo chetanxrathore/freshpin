@@ -142,23 +142,24 @@ def render(
 ) -> list[str]:
     out = [f"# freshpin real-world corpus audit ({time.strftime('%Y-%m-%d')})", ""]
     out += [
-        "| Repository | Files | Declarations | Outdated | Missing | Yanked | OK | Unpinned | Skipped | Errors | Parse errors | Seconds |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| Repository | Files | Declarations | Outdated | Missing | Yanked | Vulnerable | OK | Unpinned | Skipped | Errors | Parse errors | Seconds |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     totals: Counter[str] = Counter()
     for r in rows:
         if "crash" in r or "clone_failed" in r:
             label = "CRASH" if "crash" in r else "clone failed"
-            out.append(f"| {r['repo']} | {label} | | | | | | | | | | |")
+            out.append(f"| {r['repo']} | {label} | | | | | | | | | | | |")
             continue
         perr = r["parse_errors"]
         assert isinstance(perr, list)
         out.append(
             f"| {r['repo']} | {r['files']} | {r['declarations']} | {r['outdated']} | "
-            f"{r['missing']} | {r['yanked']} | {r['ok']} | "
+            f"{r['missing']} | {r['yanked']} | {r['vulnerable']} | {r['ok']} | "
             f"{r['unpinned']} | {r['skipped']} | {r['error']} | {len(perr)} | {r['seconds']} |"
         )
-        keys = ("files", "declarations", "outdated", "missing", "yanked", "ok", "unpinned")
+        keys = ("files", "declarations", "outdated", "missing", "yanked", "vulnerable", "ok")
+        keys = (*keys, "unpinned")
         for key in (*keys, "skipped", "error"):
             value = r[key]
             assert isinstance(value, int)
@@ -166,7 +167,7 @@ def render(
         totals["parse_errors"] += len(perr)
     out.append(
         f"| **Total** | {totals['files']} | {totals['declarations']} | {totals['outdated']} | "
-        f"{totals['missing']} | {totals['yanked']} | "
+        f"{totals['missing']} | {totals['yanked']} | {totals['vulnerable']} | "
         f"{totals['ok']} | {totals['unpinned']} | {totals['skipped']} | {totals['error']} | "
         f"{totals['parse_errors']} | {elapsed:.1f} |"
     )
@@ -199,6 +200,7 @@ def render(
     # is listed for review. They are kept out of the outdated sample so the sample stays
     # comparable with earlier runs. (Before 0.2, missing GitHub Action refs were "outdated".)
     withdrawn = [f for f in findings if f["status"] in ("missing", "yanked")]
+    vulnerable = [f for f in findings if f["status"] == "vulnerable"]
     out += [
         "",
         f"## All {len(withdrawn)} missing and yanked findings for manual review",
@@ -210,6 +212,19 @@ def render(
         out.append(
             f"| {f['repo']} | {f['file']}:{f['line']} | {f['status']} | `{f['current']}` | "
             f"`{f['suggested']}` | {str(f.get('note') or '')[:120]} |"
+        )
+    picked = rng.sample(vulnerable, min(sample // 3, len(vulnerable)))
+    out += [
+        "",
+        f"## Random sample of {len(picked)} of {len(vulnerable)} vulnerable findings (seed 42)",
+        "",
+        "| Repo | Location | Current | Suggested | Bump | Note |",
+        "|---|---|---|---|---|---|",
+    ]
+    for f in picked:
+        out.append(
+            f"| {f['repo']} | {f['file']}:{f['line']} | `{f['current']}` | `{f['suggested']}` | "
+            f"{f['bump']} | {str(f.get('note') or '')[:120]} |"
         )
     return out
 

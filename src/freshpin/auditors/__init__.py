@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
 import os
 import re
@@ -10,9 +11,11 @@ from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from pathlib import Path
 
 from freshpin.auditors.base import (
+    _PIN_KINDS,
     STATUSES,
     DependencyRef,
     Finding,
@@ -20,9 +23,17 @@ from freshpin.auditors.base import (
     evaluate,
     pinned_version,
     release_state,
+    vulnerable_fix,
     with_status,
 )
 from freshpin.auditors.cargo_toml import parse_cargo_toml
+from freshpin.auditors.compat import (
+    Runtimes,
+    compat_note,
+    make_compatible,
+    requirements_project,
+    runtimes_from_refs,
+)
 from freshpin.auditors.docker import parse_compose, parse_dockerfile
 from freshpin.auditors.github_workflows import parse_workflow
 from freshpin.auditors.package_json import parse_package_json
@@ -30,15 +41,18 @@ from freshpin.auditors.pyproject import parse_pyproject, parse_requirements
 from freshpin.registries import Resolution, Resolver
 from freshpin.registries.dockerhub import TagChecker
 from freshpin.registries.endoflife import cycles_from_details, sort_cycles
-from freshpin.versioning import Bump, Version, parse_version, truncate
+from freshpin.registries.osv import OSV_ECOSYSTEMS, VulnerabilityChecker, advisory_note
+from freshpin.versioning import Bump, Version, is_breaking, parse_version, truncate
 
 __all__ = [
     "AuditReport",
     "DependencyRef",
     "Finding",
+    "FitToProject",
     "audit_paths",
     "detect_kind",
     "discover_files",
+    "folder_runtimes",
     "parse_file",
 ]
 
@@ -205,6 +219,8 @@ def audit_paths(
     line_filter: Callable[[DependencyRef], bool] | None = None,
     verify_tags: bool = True,
     check_floors: bool = True,
+    check_vulns: bool = True,
+    extra_refs: Sequence[DependencyRef] = (),
 ) -> AuditReport:
     """Discover, parse, resolve (concurrently) and evaluate every declaration."""
     report = AuditReport(base=base)
@@ -219,31 +235,46 @@ def audit_paths(
         else:
             report.errors.append(f"{display_path(path, base)}: no such file or directory")
     refs: list[DependencyRef] = []
+    runtimes: dict[Path, Runtimes] = {}
     for file in report.files:
         try:
             parsed = parse_file(file)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             report.errors.append(f"{display_path(file, base)}: {exc}")
             continue
+        runtimes[file] = project_runtimes(file, parsed)  # from the whole file, not the filter
         for ref in sorted(parsed, key=lambda r: r.line):
             if line_filter is not None and not line_filter(ref):
                 continue
             if ignore and _matches_any(ref, ignore):
                 ref = with_status(ref, "skipped", "ignored (--ignore)")
             refs.append(ref)
+    refs.extend(extra_refs)  # e.g. packages named by a shell command (the hook)
     lookups = [(r.ecosystem, r.name) for r in refs if r.needs_lookup]
     resolutions = resolver.resolve_many(lookups) if lookups else {}
     resolutions = check_pinned_releases(refs, resolutions, resolver)
-    report.findings = [
-        evaluate(
-            ref,
-            resolutions.get((ref.ecosystem, ref.name)),
-            level=level,
-            today=today,
-            floors=check_floors,
-        )
-        for ref in refs
-    ]
+    if extra_refs and base is not None:  # shell commands run in the project at ``base``
+        runtimes.setdefault(Path("command"), folder_runtimes(base))
+    fitted = FitToProject(resolver)
+    used: list[Resolution | None] = []
+    raw: list[Resolution | None] = []
+    report.findings = []
+    for ref in refs:
+        unfitted = resolutions.get((ref.ecosystem, ref.name))
+        raw.append(unfitted)
+        res = fitted(ref, unfitted, runtimes.get(ref.file))
+        finding = evaluate(ref, res, level=level, today=today, floors=check_floors)
+        note = compat_note(res) if res is not None and finding.flagged else ""
+        if note:  # why the suggestion is not the newest release
+            finding = replace(finding, note="; ".join(n for n in (finding.note, note) if n))
+        report.findings.append(finding)
+        used.append(res)
+    resolver.cache.flush()
+    if check_vulns:
+        osv = VulnerabilityChecker(resolver.http, resolver.cache, offline=resolver.offline)
+        report.findings, complete = flag_vulnerabilities(report.findings, used, osv, raw)
+        if not complete:
+            report.errors.append("vulnerability check incomplete: OSV could not be reached")
     if verify_tags:
         checker = TagChecker(resolver.http, resolver.cache, offline=resolver.offline)
         report.findings = verify_docker_suggestions(
@@ -255,6 +286,183 @@ def audit_paths(
 
 Key = tuple[str, str]
 Release = tuple[str, str, str]  # (ecosystem, name, version)
+
+
+def _join(*notes: str) -> str:
+    return "; ".join(n for n in notes if n)
+
+
+def flag_vulnerabilities(
+    findings: Sequence[Finding],
+    resolutions: Sequence[Resolution | None],
+    checker: VulnerabilityChecker,
+    unfitted: Sequence[Resolution | None] | None = None,
+) -> tuple[list[Finding], bool]:
+    """Mark exact pins with known vulnerabilities, and say when a suggestion has some too.
+
+    One OSV batch covers every exact pin and every suggested version. A vulnerable pin
+    that is otherwise fine gets a forward suggestion (see :func:`vulnerable_fix`), checked
+    in a second, small batch. Missing pins are skipped (they don't exist), and a yanked pin
+    keeps its status with the advisories added to its note.
+    """
+    out = list(findings)
+    pins: dict[int, Release] = {}
+    targets: dict[int, Release] = {}
+    newest: dict[int, Release] = {}  # the newest release, when a fix stays on the pin's line
+    for i, (finding, res) in enumerate(zip(findings, resolutions)):
+        ref = finding.ref
+        if ref.ecosystem not in OSV_ECOSYSTEMS or finding.status in ("missing", "error"):
+            continue
+        name = res.name if res is not None else ref.name
+        pinned = pinned_version(ref) if ref.needs_lookup else None
+        if pinned is not None:
+            pins[i] = (ref.ecosystem, name, pinned.raw)
+        if finding.flagged and finding.target:
+            targets[i] = (ref.ecosystem, name, finding.target)
+    found, complete = checker.check([*pins.values(), *targets.values()])
+    for i, item in pins.items():
+        ids = found.get(item)
+        finding, res = out[i], resolutions[i]
+        if not ids or res is None:
+            continue
+        advisories = advisory_note(ids)
+        if finding.status == "yanked":
+            out[i] = replace(finding, note=_join(finding.note, advisories))
+            continue
+        pinned = parse_version(item[2])
+        current = parse_version(finding.target) if finding.target else None
+        if pinned is None or (
+            finding.suggested and current is not None and not is_breaking(pinned, current)
+        ):
+            out[i] = replace(finding, status="vulnerable", note=_join(advisories, finding.note))
+            continue
+        # No suggestion yet, or one that jumps a major version: the newest release on the
+        # pin's own line fixes the vulnerability without a migration. The major upgrade is
+        # still named, and left to the normal outdated check. A fix only moves forward, so
+        # when fitting the project's runtime moved the release behind the pin (the project
+        # claims an older runtime than its own pins need), the unfitted lookup is used.
+        fitted_version = parse_version(res.version) if res.version else None
+        if unfitted is not None and (fitted_version is None or fitted_version <= pinned):
+            res = unfitted[i] or res
+        suggested, target, bump, how = vulnerable_fix(finding.ref, res, pinned)
+        if suggested is None and finding.suggested:
+            out[i] = replace(finding, status="vulnerable", note=_join(advisories, finding.note))
+            continue
+        if target and res.version and target != res.version:
+            how = _join(how, f"{res.version} is the newest release")
+        generic = ("constraint excludes the latest release", "floor is a breaking release behind")
+        rest = _join(*(n for n in finding.note.split("; ") if n not in generic))
+        out[i] = replace(
+            finding,
+            status="vulnerable",
+            suggested=suggested,
+            target=target,
+            bump=bump,
+            note=_join(advisories, how, rest),
+        )
+        if target:
+            targets[i] = (item[0], item[1], target)
+            if res.version and target != res.version:
+                newest[i] = (item[0], item[1], res.version)
+    more, done = checker.check([t for t in (*targets.values(), *newest.values()) if t not in found])
+    found.update(more)
+    for i, item in newest.items():  # the in-line fix is vulnerable too, the newest release not
+        finding, res = out[i], resolutions[i]
+        pinned = parse_version(pins[i][2])
+        if res is None or pinned is None or not found.get(targets[i]) or found.get(item) != []:
+            continue
+        line_fix = targets[i][2]
+        suggested, target, bump, how = vulnerable_fix(finding.ref, res, pinned, on_line=False)
+        kept = [n for n in finding.note.split("; ") if not n.endswith("is the newest release")]
+        note = f"{line_fix}, the newest release on this line, has known vulnerabilities too"
+        out[i] = replace(
+            finding,
+            suggested=suggested,
+            target=target,
+            bump=bump,
+            note=_join(*kept, how, note),
+        )
+        targets[i] = item
+    for i, item in targets.items():
+        ids = found.get(item)
+        finding = out[i]
+        if ids and finding.flagged and finding.target == item[2]:
+            note = f"{item[2]} has {advisory_note(ids)}".replace(" has 1 known", " has a known")
+            out[i] = replace(finding, note=_join(finding.note, note))
+    return out, complete and done
+
+
+def project_runtimes(file: Path, parsed: Sequence[DependencyRef]) -> Runtimes:
+    """The runtime floors that apply to ``file``: its own declarations, a ``Cargo.toml``'s
+    ``rust-version``, or for a requirements file the ``pyproject.toml`` beside it."""
+    text = ""
+    if file.name == "Cargo.toml":
+        try:
+            text = file.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError):
+            text = ""
+    found = runtimes_from_refs(parsed, text)
+    if found.python is None and detect_kind(file) == "requirements":
+        project = requirements_project(file)
+        if project is not None:
+            with contextlib.suppress(OSError, UnicodeDecodeError, ValueError):
+                found = replace(found, python=runtimes_from_refs(parse_file(project)).python)
+    return found
+
+
+def folder_runtimes(folder: Path) -> Runtimes:
+    """Runtime floors from the ``pyproject.toml``, ``package.json`` and ``Cargo.toml`` in
+    ``folder`` (used for ``freshpin resolve`` and for shell commands run there)."""
+    found = Runtimes()
+    for name in ("pyproject.toml", "package.json", "Cargo.toml"):
+        path = folder / name
+        if not path.is_file():
+            continue
+        try:
+            more = project_runtimes(path, parse_file(path))
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        found = Runtimes(
+            python=found.python or more.python,
+            node=found.node or more.node,
+            rust=found.rust or more.rust,
+        )
+    return found
+
+
+class FitToProject:
+    """Moves each package lookup back to the newest release the declaring project can run
+    (see :mod:`freshpin.auditors.compat`), once per package and runtime floor."""
+
+    def __init__(self, resolver: Resolver) -> None:
+        self.resolver = resolver
+        self.cutoff = resolver.clock() - resolver.min_age if resolver.min_age > 0 else None
+        self.done: dict[tuple[str, str, str], Resolution] = {}
+
+    def __call__(
+        self, ref: DependencyRef, res: Resolution | None, found: Runtimes | None
+    ) -> Resolution | None:
+        if res is None or found is None or not ref.needs_lookup or ref.kind not in _PIN_KINDS:
+            return res
+        floor = found.floor(res.ecosystem)
+        if floor is None:
+            return res
+        key = (res.ecosystem, res.name, floor.raw)
+        if key not in self.done:
+            npm = res.ecosystem == "npm"
+            self.done[key] = make_compatible(
+                res,
+                found,
+                cutoff=self.cutoff,
+                load_timeline=partial(self.resolver.npm_timeline, res.name) if npm else None,
+                load_requirement=partial(self._engines, res.name) if npm else None,
+            )
+        return self.done[key]
+
+    def _engines(self, name: str, version: str) -> str | None:
+        facts = self.resolver.release_facts("npm", name, version)
+        node = facts.get("engines_node") if facts else None
+        return node if isinstance(node, str) else None
 
 
 def check_pinned_releases(

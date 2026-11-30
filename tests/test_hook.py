@@ -119,10 +119,10 @@ def test_relative_paths_resolve_against_cwd(world: FakeHttp, tmp_path: Path) -> 
     payload = write_payload(wf, cwd=tmp_path)
     payload["tool_input"]["file_path"] = ".github/workflows/ci.yml"
     _, out = call(payload)
-    assert out is not None
+    assert out is not None and "decision" not in out  # a major upgrade alone: context
     assert (
         ".github/workflows/ci.yml:4 | actions/checkout@v3 -> actions/checkout@v5 [major]"
-        in (out["reason"])
+        in out["hookSpecificOutput"]["additionalContext"]
     )
 
 
@@ -338,7 +338,8 @@ def test_bash_install_only_reports_named_packages(world: FakeHttp, tmp_path: Pat
     )
     _, out = call(bash_payload("npm install react@18.2.0", tmp_path))
     assert out is not None
-    assert '"react": "^18.2.0"' in out["reason"] and "next" not in out["reason"]
+    text = out["hookSpecificOutput"]["additionalContext"]  # react 18 -> 19 is a major upgrade
+    assert '"react": "^18.2.0"' in text and "next" not in text
 
 
 def test_bash_without_writes_is_free(world: FakeHttp, tmp_path: Path) -> None:

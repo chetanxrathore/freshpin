@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from freshpin.cache import Cache
@@ -17,6 +19,7 @@ from freshpin.registries.base import (
     as_dict,
     as_str,
 )
+from freshpin.registries.cooldown import apply_cooldown, default_min_age
 from freshpin.registries.crates import CratesRegistry
 from freshpin.registries.endoflife import EndOfLifeRegistry, docker_product
 from freshpin.registries.github_actions import GitHubActionsRegistry
@@ -141,13 +144,19 @@ class Resolver:
         offline: bool = False,
         max_workers: int = 16,
         registries: Mapping[str, Registry] | None = None,
+        min_age: float | None = None,
+        clock: Callable[[], float] = time.time,
     ) -> None:
+        """``min_age`` is the release-age cooldown in seconds (default ``$FRESHPIN_MIN_AGE``,
+        else 3 days; ``0`` turns it off). See :mod:`freshpin.registries.cooldown`."""
         self.http = http or HttpClient()
         self.cache = cache if cache is not None else Cache()
         self.include_pre = include_pre
         self.offline = offline
         self.max_workers = max(1, max_workers)
         self.registries = dict(registries) if registries is not None else REGISTRIES
+        self.min_age = default_min_age() if min_age is None else max(0.0, min_age)
+        self.clock = clock
 
     def _key(self, ecosystem: str, name: str) -> str:
         return f"{ecosystem}:{name}" + ("@pre" if self.include_pre else "")
@@ -180,6 +189,53 @@ class Resolver:
         return result
 
     def _resolve_one(
+        self, ecosystem: str, name: str, query: str | None = None, *, refresh: bool = False
+    ) -> Resolution:
+        """Look one package up, then apply the release-age cooldown."""
+        res = self._lookup(ecosystem, name, query, refresh=refresh)
+        if not res.ok or self.min_age <= 0:
+            return res
+        loader = None
+        registry = self.registries.get(res.ecosystem)
+        if isinstance(registry, NpmRegistry):
+            loader = partial(self._npm_timeline, registry, res.name)
+        return apply_cooldown(
+            res,
+            self.min_age,
+            self.clock(),
+            include_pre=self.include_pre,
+            load_timeline=loader,
+        )
+
+    def npm_timeline(self, name: str) -> list[list[Any]] | None:
+        """npm's release history (deps.dev), cached. ``None`` when it can't be had."""
+        registry = self.registries.get("npm")
+        return self._npm_timeline(registry, name) if isinstance(registry, NpmRegistry) else None
+
+    def release_facts(self, ecosystem: str, name: str, version: str) -> dict[str, Any] | None:
+        """One release's facts from a per-version lookup (npm), cached; see
+        :meth:`check_releases`."""
+        facts = self._check_release(ecosystem, name, version)
+        self.cache.flush()
+        return facts
+
+    def _npm_timeline(self, registry: NpmRegistry, name: str) -> list[list[Any]] | None:
+        """npm's full release history, fetched only when the latest release is too new."""
+        key = f"timeline:npm:{name}"
+        entry = self.cache.get(key)
+        if entry is not None and (entry.fresh or self.offline):
+            rows = entry.data.get("timeline")
+            return rows if isinstance(rows, list) else None
+        if self.offline:
+            return None
+        try:
+            rows = registry.fetch_timeline(name, self.http)
+        except RegistryError:
+            return None
+        self.cache.set(key, {"timeline": rows})
+        return rows
+
+    def _lookup(
         self, ecosystem: str, name: str, query: str | None = None, *, refresh: bool = False
     ) -> Resolution:
         """``refresh`` skips a fresh cache entry (it is still the fallback when offline)."""

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from freshpin.registries.base import Resolution
+from freshpin.registries.cooldown import cooldown_note
 from freshpin.registries.endoflife import (
     Cycle,
     cycles_from_details,
@@ -33,11 +34,14 @@ from freshpin.versioning import (
     truncate,
 )
 
-Status = Literal["outdated", "missing", "yanked", "ok", "unpinned", "skipped", "error"]
+Status = Literal[
+    "outdated", "missing", "yanked", "vulnerable", "ok", "unpinned", "skipped", "error"
+]
 STATUSES: tuple[Status, ...] = (
     "outdated",
     "missing",
     "yanked",
+    "vulnerable",
     "error",
     "ok",
     "unpinned",
@@ -48,7 +52,8 @@ STATUSES: tuple[Status, ...] = (
 #   outdated - behind the latest release (at the chosen --level), or end-of-life
 #   missing  - the pinned version (or action ref) does not exist, so installing it fails
 #   yanked   - the pinned version was withdrawn: yanked on PyPI/crates.io, deprecated on npm
-FLAGGED: tuple[Status, ...] = ("outdated", "missing", "yanked")
+#   vulnerable - the pinned version has known vulnerabilities (OSV)
+FLAGGED: tuple[Status, ...] = ("outdated", "missing", "yanked", "vulnerable")
 
 # How a spec should be interpreted.
 #   pep508  - PEP 440 specifier (pyproject / requirements)
@@ -98,6 +103,9 @@ class DependencyRef:
     # Set when the package may install from somewhere other than the public registry (a
     # custom index, a uv/Poetry source): its exact pin is then not checked for existence.
     private_source: str = ""
+    # GitHub Actions: "sha" when the workflow or its repository pins actions by commit SHA,
+    # "sha+lock" when ``.github/workflows/actions.lock`` also records them.
+    pin_style: str = ""
     static_status: Status | None = None  # decided without a lookup (skipped/unpinned)
     note: str = ""
 
@@ -125,6 +133,8 @@ class Finding:
     # An exact pin absent from a cached version list that could not be re-checked live
     # (offline, rate-limited, network error): it may not exist, but that is not confirmed.
     unconfirmed: bool = False
+    target: str | None = None  # the version ``suggested`` moves to (checked against OSV)
+    eol: bool = False  # the runtime, database or image release in use is end-of-life
 
     @property
     def current(self) -> str:
@@ -134,6 +144,15 @@ class Finding:
     def flagged(self) -> bool:
         """True when the declaration needs a change (see :data:`FLAGGED`)."""
         return self.status in FLAGGED
+
+    @property
+    def urgent(self) -> bool:
+        """Needs a change now: it doesn't install, is withdrawn, vulnerable or end-of-life,
+        or the fix stays within its major version. A major-version upgrade alone is a
+        judgement call, so the hook passes it on as context instead of blocking."""
+        if self.status in ("missing", "yanked", "vulnerable"):
+            return True
+        return self.status == "outdated" and (self.eol or self.bump != "major")
 
     def location(self, base: Path | None = None) -> str:
         return f"{display_path(self.ref.file, base)}:{self.ref.line}"
@@ -162,6 +181,8 @@ class Finding:
             out["verified"] = self.verified
         if self.unconfirmed:
             out["unconfirmed"] = True
+        if self.eol:
+            out["eol"] = True
         return out
 
 
@@ -293,6 +314,17 @@ def _same_version(candidates: Iterable[object], version: Version) -> str | None:
     return next((n for n in names if parse_version(n) == version), None)
 
 
+_IMPLICIT_POST_RE = re.compile(r"^(.*\d)-(\d+)$")
+
+
+def _pypi_form(version: Version) -> Version:
+    """PEP 440 reads ``0.5.6-2`` as the post-release ``0.5.6.post2``, which is how PyPI
+    lists it. (SemVer reads ``-2`` as a pre-release, so this is PyPI-only.)"""
+    match = _IMPLICIT_POST_RE.match(version.raw)
+    post = parse_version(f"{match.group(1)}.post{match.group(2)}") if match else None
+    return post or version
+
+
 def release_state(res: Resolution, version: Version) -> tuple[ReleaseState, str]:
     """What the registry data in ``res`` says about one exact ``version``, plus a reason
     (the yank reason or npm deprecation notice) when there is one.
@@ -308,6 +340,8 @@ def release_state(res: Resolution, version: Version) -> tuple[ReleaseState, str]
     * ``unknown``: the data cannot tell (no list, lookup unavailable).
     """
     details = res.details
+    if res.ecosystem == "pypi":
+        version = _pypi_form(version)
     yanked = details.get("yanked")
     if isinstance(yanked, dict):
         match = _same_version(yanked, version)
@@ -395,6 +429,30 @@ def _replacement(
     return latest, note
 
 
+def vulnerable_fix(
+    ref: DependencyRef, res: Resolution, pinned: Version, *, on_line: bool = True
+) -> tuple[str | None, str | None, Bump | None, str]:
+    """``(suggested, target, bump, note)`` for an exact pin with known vulnerabilities.
+
+    Moves forward, never back: the newest release on the pin's own line if it is newer
+    than the pin, else the newest release. ``(None, None, None, ...)`` when the pin is
+    already the newest release, so there is nothing to move to yet.
+    """
+    latest = parse_version(res.version) if res.version else None
+    try:
+        constraint = _parse_constraint(ref.kind, ref.spec)
+    except ConstraintError:
+        return None, None, None, ""
+    if latest is None or latest <= pinned:
+        return None, None, None, "no newer release yet"
+    line = _newest_on_line(res, pinned) if on_line else None
+    target = line if line is not None and line > pinned else latest
+    note = f"{target.raw} is a breaking upgrade" if is_breaking(pinned, target) else ""
+    fallback_op = _FALLBACK_OP.get(ref.kind, ">=")
+    suggested = ref.render(rewrite_spec(constraint, target, fallback_op=fallback_op))
+    return suggested, target.raw, bump_kind(pinned, target), note
+
+
 def evaluate(
     ref: DependencyRef,
     resolution: Resolution | None,
@@ -431,6 +489,10 @@ def evaluate(
         extra.append(f"deprecated: {deprecated}")
     if resolution.details.get("prerelease_only"):
         extra.append("only pre-releases are published")
+    if finding.flagged and finding.suggested:
+        held = cooldown_note(resolution)  # why the suggestion is not the newest release
+        if held:
+            extra.append(held)
     if resolution.stale:
         extra.append("from stale cache")
     return replace(finding, note="; ".join(extra))
@@ -474,6 +536,7 @@ def _evaluate_constraint(
                 suggested=suggested,
                 bump=bump_kind(pinned, target),
                 note="; ".join(n for n in (note, how) if n),
+                target=target.raw if suggested else None,
             )
         if state == "unconfirmed":
             unconfirmed = f"{pinned.raw} is not in the cached {registry} version list (unconfirmed)"
@@ -501,6 +564,7 @@ def _evaluate_constraint(
         bump=result.bump,
         note="; ".join(n for n in (note, unconfirmed) if n),
         unconfirmed=bool(unconfirmed),
+        target=latest_raw,
     )
 
 
@@ -531,25 +595,65 @@ def _gha_missing(ref: DependencyRef, current: Version, res: Resolution) -> bool:
     return isinstance(known, list) and ref.spec not in {str(name) for name in known}
 
 
+def _release_of_sha(res: Resolution, sha: str) -> str | None:
+    """The release tag a commit SHA belongs to, when it is the latest or a recent release."""
+    known = res.details.get("sha")
+    if isinstance(known, str) and known.startswith(sha) and res.version:
+        return res.version
+    feed = res.details.get("release_feed")
+    for entry in feed if isinstance(feed, list) else []:
+        if (
+            isinstance(entry, list)
+            and len(entry) > 2
+            and isinstance(entry[2], str)
+            and entry[2].startswith(sha)
+        ):
+            return str(entry[0])
+    return None
+
+
+def _sha_pin(ref: DependencyRef, res: Resolution, latest_raw: str) -> str:
+    """``owner/repo@<sha> # vX.Y.Z`` for the suggested release."""
+    sha = res.details.get("sha")
+    pin = sha if isinstance(sha, str) and sha else f"<commit SHA of {latest_raw}>"
+    return f"{ref.display_name}@{pin} # {latest_raw}"
+
+
+_LOCK_NOTE = "then regenerate .github/workflows/actions.lock"
+
+
 def _evaluate_gha(ref: DependencyRef, res: Resolution, latest: Version, level: Bump) -> Finding:
     latest_raw = res.version or latest.raw
+    if ref.sha and not ref.spec:
+        # A bare commit SHA: traced back to its release when it is a recent one.
+        tag = _release_of_sha(res, ref.sha)
+        if tag is None:
+            note = "pinned by commit SHA (add a '# vX.Y.Z' comment to track it)"
+            return Finding(ref, "skipped", latest=latest_raw, note=note)
+        ref = replace(ref, spec=tag, template=f"{ref.display_name}@{ref.sha} # {{spec}}")
     current = parse_version(ref.spec)
     if current is None:
         return Finding(ref, "unpinned", latest=latest_raw, note=f"ref {ref.spec!r} is a branch")
     new_ref = _gha_suggestion(ref.spec, current.precision, latest, latest_raw, res)
+    by_sha = bool(ref.sha) or ref.pin_style.startswith("sha")
+    lock = _LOCK_NOTE if ref.pin_style == "sha+lock" else ""
     if _gha_missing(ref, current, res):
         # Reported at every --level: GitHub cannot resolve the action, so the job never runs.
         note = f"{ref.spec} is not a tag or branch of {ref.name}, so the job fails to start"
-        return Finding(ref, "missing", latest=latest_raw, suggested=ref.render(new_ref), note=note)
+        suggested = _sha_pin(ref, res, latest_raw) if by_sha else ref.render(new_ref)
+        note = "; ".join(n for n in (note, lock) if n)
+        return Finding(ref, "missing", latest=latest_raw, suggested=suggested, note=note)
     target = truncate(latest, current.precision)
     bump = bump_kind(current, target)
     if not meets_level(bump, level):
         return Finding(ref, "ok", latest=latest_raw, bump=bump)
-    if ref.sha:
-        sha = res.details.get("sha")
-        pin = sha if isinstance(sha, str) and sha else f"<commit SHA of {latest_raw}>"
-        suggested = f"{ref.display_name}@{pin} # {latest_raw}"
-        return Finding(ref, "outdated", latest=latest_raw, suggested=suggested, bump=bump)
+    if by_sha:
+        style = "" if ref.sha else "this repository pins actions by commit SHA"
+        note = "; ".join(n for n in (style, lock) if n)
+        suggested = _sha_pin(ref, res, latest_raw)
+        return Finding(
+            ref, "outdated", latest=latest_raw, suggested=suggested, bump=bump, note=note
+        )
     return Finding(ref, "outdated", latest=latest_raw, suggested=ref.render(new_ref), bump=bump)
 
 
@@ -603,7 +707,13 @@ def _evaluate_cycle(
     if ref.eol_only:
         note = f"{note}; drop it from the matrix and add {target.raw}" if note else ""
     return Finding(
-        ref, "outdated", latest=res.version, suggested=ref.render(new_spec), bump=bump, note=note
+        ref,
+        "outdated",
+        latest=res.version,
+        suggested=ref.render(new_spec),
+        bump=bump,
+        note=note,
+        eol=eol,
     )
 
 
@@ -651,4 +761,5 @@ def _evaluate_runtime(ref: DependencyRef, res: Resolution, latest: Version, toda
         suggested=ref.render(new_spec),
         bump=bump or "minor",
         note="; ".join(notes),
+        eol=eol,
     )

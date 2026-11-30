@@ -4,8 +4,13 @@
 Wire-up (see ``hooks/hooks.json``): runs after ``Write``/``Edit``/``MultiEdit`` and ``Bash``.
 When a manifest, workflow or Dockerfile was just written - by an edit tool, or by a shell
 command such as ``cat > Dockerfile <<EOF`` or ``npm install react@18`` - it audits what was
-written and, if any version is outdated, missing or yanked, hands Claude a compact list of
-``file:line | current -> latest`` fixes so it upgrades them immediately.
+written, and hands Claude a compact list of ``file:line | current -> suggested`` fixes.
+Packages a command runs or installs without a manifest (``pip install x==1.0``,
+``npx pkg@1.2.3``, ``uvx tool==1.0``) are checked too.
+
+What blocks (see ``Finding.urgent``): versions that don't exist, were withdrawn, have
+known vulnerabilities or are end-of-life, and upgrades within the current major version.
+Major-version upgrades alone are passed on as context, since they need a judgement call.
 
 Design rules:
 
@@ -18,7 +23,8 @@ Design rules:
 
 Environment:
   FRESHPIN_HOOK=off          disable the hook
-  FRESHPIN_HOOK_MODE=context non-blocking: add context instead of a block decision
+  FRESHPIN_HOOK_MODE=context never block: add everything as context
+  FRESHPIN_HOOK_MODE=strict  block on every finding, major upgrades included
   FRESHPIN_HOOK_TIMEOUT=4    per-request HTTP timeout in seconds
   FRESHPIN_OFFLINE=1         use cached data only
 """
@@ -31,7 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -53,7 +59,13 @@ ADVISORY_FOOTER = (
     "freshpin could not confirm the versions listed as unverified. Check them with "
     "`freshpin resolve <ecosystem>:<name>` before relying on them."
 )
-Audit = tuple[str, bool]  # (message, blocking)
+# Only major-version upgrades: context, never blocking.
+OPTIONAL_FOOTER = (
+    "These are major-version upgrades and may need code changes. Apply them if the user "
+    "wants the project upgraded; otherwise mention them and carry on."
+)
+FOOTERS = {"fix": FOOTER, "optional": OPTIONAL_FOOTER, "unverified": ADVISORY_FOOTER}
+Audit = tuple[str, str]  # (message, kind): "fix" blocks; "optional" and "unverified" don't
 
 
 def plugin_root() -> Path:
@@ -119,7 +131,32 @@ _INSTALL_MANIFESTS = {
     "pdm": "pyproject.toml",
     "cargo": "Cargo.toml",
 }
-BASH_HINT_RE = re.compile(r">|\btee\b|\b(?:install|add)\b")
+BASH_HINT_RE = re.compile(r">|\btee\b|\b(?:install|add|npx|bunx|uvx|dlx|exec|run)\b")
+# Commands that run or install a package without touching a manifest.
+_PIP_RE = re.compile(r"(?:^|\s)(?:python3?\s+-m\s+)?(?:uv\s+)?pip3?\s+install\s+(.*)")
+_NPX_RE = re.compile(r"(?:^|\s)(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx|npm\s+exec)\s+(.*)")
+_UVX_RE = re.compile(r"(?:^|\s)(?:uvx|uv\s+tool\s+(?:run|install)|pipx\s+(?:run|install))\s+(.*)")
+_OPTIONS_WITH_VALUE = {
+    "-r",
+    "-c",
+    "-e",
+    "--requirement",
+    "--constraint",
+    "--editable",
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-f",
+    "--find-links",
+    "--python",
+    "--target",
+    "-t",
+    "--prefix",
+    "--root",
+    "--with",
+    "-w",
+    "--python-version",
+}
 
 
 def _package_name(token: str) -> str:
@@ -181,14 +218,16 @@ def audit_in_process(path: Path, lines: set[int] | None, cwd: Path) -> Audit | N
 
 
 def audit_many(
-    paths: list[Path], cwd: Path, line_filter: Callable[[Any], bool] | None
+    paths: list[Path],
+    cwd: Path,
+    line_filter: Callable[[Any], bool] | None,
+    extra_refs: Sequence[Any] = (),
 ) -> Audit | None:
-    """The agent-format report, and whether it should block: findings to fix block, while
-    pins that could only not be confirmed (the registry was unreachable) are context."""
+    """The agent-format report and its kind (see ``report.format_hook``)."""
     from freshpin.auditors import audit_paths
     from freshpin.cache import Cache
     from freshpin.registries import HttpClient, Resolver
-    from freshpin.report import format_audit_agent
+    from freshpin.report import format_hook
 
     timeout = float(os.environ.get("FRESHPIN_HOOK_TIMEOUT") or 4)
     resolver = Resolver(
@@ -196,12 +235,138 @@ def audit_many(
         cache=Cache(),
         offline=os.environ.get("FRESHPIN_OFFLINE", "").lower() in ("1", "true", "yes"),
     )
-    report = audit_paths(paths, resolver, base=cwd, line_filter=line_filter)
-    if report.flagged:  # outdated, missing or yanked
-        return format_audit_agent(report), True
-    if report.unconfirmed:
-        return format_audit_agent(report), False
-    return None
+    report = audit_paths(
+        paths, resolver, base=cwd, line_filter=line_filter, extra_refs=list(extra_refs)
+    )
+    report.findings = [_missing_package(f) for f in report.findings]
+    strict = os.environ.get("FRESHPIN_HOOK_MODE", "").lower() == "strict"
+    return format_hook(report, strict=strict)
+
+
+def _missing_package(finding: Any) -> Any:
+    """A package a shell command named that its registry doesn't know was most likely
+    made up (hallucinated ``npx`` packages are a known supply-chain risk): ``missing``."""
+    from dataclasses import replace
+
+    if finding.ref.section != "command" or finding.status != "error":
+        return finding
+    match = re.search(r"not found on (\w+)", finding.note)
+    if not match:
+        return finding
+    registry = {"pypi": "PyPI", "npm": "npm", "crates": "crates.io"}.get(match.group(1), "?")
+    note = f"{finding.ref.display_name} does not exist on {registry}"
+    return replace(finding, status="missing", note=note, suggested=None, target=None)
+
+
+def _positionals(args: str) -> list[str]:
+    """Arguments that aren't options (or an option's value); stops at shell syntax."""
+    tokens = args.split()
+    out: list[str] = []
+    skip = False
+    for token in tokens:
+        token = token.strip("'\"")
+        if skip:
+            skip = False
+            continue
+        if token in _OPTIONS_WITH_VALUE:
+            skip = True
+            continue
+        if not token or token.startswith("-") or token.startswith((">", "<", "|", "&")):
+            continue
+        out.append(token)
+    return out
+
+
+def _option_value(args: str, *names: str) -> list[str]:
+    tokens = [t.strip("'\"") for t in args.split()]
+    values = []
+    for i, token in enumerate(tokens):
+        for name in names:
+            if token == name and i + 1 < len(tokens):
+                values.append(tokens[i + 1])
+            elif token.startswith(name + "="):
+                values.append(token[len(name) + 1 :])
+    return values
+
+
+def command_refs(command: str) -> list[Any]:
+    """Packages a shell command runs or installs without a manifest, as dependency refs.
+
+    ``pip install x==1.0`` and ``uv pip install``; ``npx``, ``bunx``, ``pnpm dlx``,
+    ``yarn dlx`` and ``npm exec`` with ``pkg@1.2.3``; ``uvx``, ``uv tool run/install`` and
+    ``pipx run/install`` with ``pkg==1.0`` or ``pkg@1.0``. Names without a version are
+    checked for existence only. Paths, URLs and requirement files are left alone.
+    """
+    from freshpin.auditors.base import DependencyRef
+    from freshpin.auditors.pyproject import parse_requirement
+    from freshpin.registries.pypi import PyPIRegistry
+
+    refs: list[Any] = []
+    seen: set[tuple[str, str, str]] = set()
+
+    def add(ecosystem: str, name: str, spec: str, display: str, template: str) -> None:
+        key = (ecosystem, name, spec)
+        if name and key not in seen:
+            seen.add(key)
+            refs.append(
+                DependencyRef(
+                    file=Path("command"),
+                    line=len(refs) + 1,
+                    ecosystem=ecosystem,
+                    name=name,
+                    spec=spec,
+                    kind="pep508" if ecosystem == "pypi" else "npm",
+                    display_name=display,
+                    template=template,
+                    section="command",
+                )
+            )
+
+    def python_package(token: str) -> None:
+        if "/" in token or "://" in token or token.startswith(".") or token.endswith(".whl"):
+            return
+        if "@" in token and "==" not in token:  # uvx's "ruff@0.8.0" form
+            name, _, version = token.partition("@")
+            token = f"{name}=={version}" if version and version != "latest" else name
+        parsed = parse_requirement(token)
+        if parsed is None or parsed[3]:
+            return
+        name, extras, spec, _ = parsed
+        add("pypi", PyPIRegistry().normalize(name), spec, name, f"{name}{extras}{{spec}}")
+
+    def npm_package(token: str) -> None:
+        if token.startswith((".", "/")) or "://" in token or token.startswith(("git+", "github:")):
+            return
+        head, sep, version = (
+            token[1:].partition("@") if token.startswith("@") else token.partition("@")
+        )
+        name = ("@" + head) if token.startswith("@") else head
+        if "/" in name and not name.startswith("@"):
+            return  # a GitHub shorthand like owner/repo
+        spec = version if sep and version not in ("", "latest") else ""
+        add("npm", name, spec, name, f"{name}@{{spec}}")
+
+    for line in command.splitlines():
+        for segment in re.split(r"&&|\|\||;|\|", line):
+            pip = _PIP_RE.search(segment)
+            if pip:
+                for token in _positionals(pip.group(1)):
+                    python_package(token)
+                continue
+            npx = _NPX_RE.search(segment)
+            if npx:
+                packages = _option_value(npx.group(1), "-p", "--package")
+                positional = _positionals(npx.group(1))
+                for token in packages or positional[:1]:
+                    npm_package(token)
+                continue
+            uvx = _UVX_RE.search(segment)
+            if uvx:
+                sources = _option_value(uvx.group(1), "--from", "--spec")
+                positional = _positionals(uvx.group(1))
+                for token in sources or positional[:1]:
+                    python_package(token)
+    return refs
 
 
 def audit_bash(command: str, cwd: Path) -> Audit | None:
@@ -211,8 +376,6 @@ def audit_bash(command: str, cwd: Path) -> Audit | None:
     written, installs = bash_targets(command, cwd)
     files = [p for p in written if p.is_file() and detect_kind(p) is not None]
     manifests = {p: names for p, names in installs.items() if p.is_file()}
-    if not files and not manifests:
-        return None
     whole = {p.resolve() for p in files}
     wanted = {p.resolve(): {n.lower() for n in names} for p, names in manifests.items()}
 
@@ -223,7 +386,10 @@ def audit_bash(command: str, cwd: Path) -> Audit | None:
         names = wanted.get(target) or set()
         return ref.name.lower() in names or ref.display_name.lower() in names
 
-    return audit_many(list(dict.fromkeys([*files, *manifests])), cwd, keep)
+    commands = command_refs(command)
+    if not files and not manifests and not commands:
+        return None
+    return audit_many(list(dict.fromkeys([*files, *manifests])), cwd, keep, commands)
 
 
 def audit_via_cli(path: Path) -> Audit | None:
@@ -237,12 +403,13 @@ def audit_via_cli(path: Path) -> Audit | None:
         timeout=50,
         check=False,
     )
-    return (proc.stdout.strip(), True) if proc.returncode == 1 and proc.stdout.strip() else None
+    return (proc.stdout.strip(), "fix") if proc.returncode == 1 and proc.stdout.strip() else None
 
 
 def emit(audit: Audit, out: TextIO) -> None:
-    message, blocking = audit
-    text = f"{message}\n{FOOTER if blocking else ADVISORY_FOOTER}"
+    message, kind = audit
+    text = f"{message}\n{FOOTERS.get(kind, FOOTER)}"
+    blocking = kind == "fix"
     if not blocking or os.environ.get("FRESHPIN_HOOK_MODE", "").lower() == "context":
         payload: dict[str, Any] = {
             "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": text}

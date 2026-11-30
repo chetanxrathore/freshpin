@@ -55,7 +55,7 @@ Measured on 2026-11-26 (details in [docs/VALIDATION.md](docs/VALIDATION.md)):
 
 - **100% agreement with independent sources:** 97/97 versions match across PyPI, npm, crates.io, GitHub and the official release feeds. 43/43 suggested Docker tags exist on Docker Hub, and 22/22 suggested `uses:` refs exist on GitHub.
 - **Robust on real projects:** across 18 popular open-source repositories, freshpin parsed 1,321 files and 12,135 version declarations with 0 crashes and 0 parse errors. The audit took about 4 seconds with a warm cache.
-- **Tested on every supported Python:** 393 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9, with 95% branch coverage.
+- **Tested on every supported Python:** 462 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9, with 95% branch coverage.
 - **The plugin passes Claude Code's validator:** `claude plugin validate --strict` reports nothing. The A/B eval suite ships in [`evals/`](evals/).
 
 ---
@@ -180,24 +180,28 @@ pyproject.toml:4            requests>=2.31             2.34.2   ok
 | Flag | Meaning |
 |---|---|
 | `--format agent` / `--json` | Compact `file:line \| current -> latest` lines for agents, or JSON for tools. |
-| `--fail-on-outdated` | Exit with status 1 if anything is `outdated`, `missing` or `yanked`. Use it in CI and hooks. |
+| `--fail-on-outdated` | Exit with status 1 if anything is `outdated`, `missing`, `yanked` or `vulnerable`. Use it in CI and hooks. |
+| `--no-vuln-check` | Skip the [OSV](https://osv.dev) check for known vulnerabilities in exact pins. |
 | `--level major\|minor\|patch` | Smallest bump to report. The default is `minor`, so patch-only drift is ignored. |
 | `--ignore NAME` | Skip a dependency by name or glob. Repeatable. |
 | `--exclude GLOB` | Skip paths, e.g. `--exclude 'examples/*'`. Repeatable. |
 | `--all` | Also list skipped declarations, such as git or path dependencies and untracked images. |
 | `--no-floor-check` | Library mode: report only constraints that **exclude** the latest release, not ranges whose lower bound is merely old (`packaging>=20`). |
 | `--no-verify` | Skip the Docker Hub check on suggested image tags. |
+| `--python 3.9` / `--node 18` / `--rust 1.70` / `--any-runtime` | `resolve` only: the project's lowest supported runtimes, which are otherwise read from the current directory. See [Versions that fit the project](#versions-that-fit-the-project). |
+| `--min-age 3d` | Release-age cooldown: never recommend a release younger than this. The default is 3 days; `0` turns it off. See [Release-age cooldown](#release-age-cooldown). |
 | `--offline` / `--no-cache` / `--ttl 30m` / `--pre` / `--timeout 5` | Lookup behaviour. These also work with `resolve`. |
 
 To keep an old version on purpose, add `# freshpin: ignore` on that line in TOML, YAML, Dockerfiles or requirements files.
 
-Each declaration gets one status. The first three need a change: `--format agent` and the hook list them, and `--fail-on-outdated` fails on them.
+Each declaration gets one status. The first four need a change: `--format agent` and the hook list them, and `--fail-on-outdated` fails on them.
 
 | Status | Meaning |
 |---|---|
 | `outdated` | Behind the latest stable release by at least `--level`, or end-of-life. |
 | `missing` | The exact version pinned is not published on the registry (`django==4.2.99`), or a `uses:` ref is not a tag or branch of the action. Installing it fails. Reported at every `--level`. |
 | `yanked` | The exact version pinned was withdrawn: yanked on PyPI or crates.io, or deprecated on npm (while the latest release is not). It may still install, but its maintainers say not to use it. Reported at every `--level`. |
+| `vulnerable` | The exact version pinned has known vulnerabilities in [OSV](https://osv.dev) (PyPI, npm and crates.io). Reported at every `--level`, even when it is the newest release. |
 | `ok` | Current. |
 | `unpinned` | No constraint, or one that accepts anything (`*`, `latest`, a branch, a floating image tag). |
 | `skipped` | Not checked: git or path dependencies, untracked images, `# freshpin: ignore`. |
@@ -228,16 +232,27 @@ The hook replies right away and Claude updates the file before moving on:
 {"decision": "block", "reason": "freshpin: 2 outdated of 2 checked - upgrade to the latest stable versions:\nDockerfile:1 | python:3.10-slim -> python:3.15-slim [minor] 3.10 is EOL since 2026-10-01\nDockerfile:2 | postgres:14-alpine -> postgres:19-alpine [major] 14 is EOL since 2026-11-12\nUpdate these to the versions shown before continuing ..."}
 ```
 
+**It blocks only on what needs fixing now**, which keeps the agent loop short:
+
+| Blocks (Claude fixes it before moving on) | Context only (Claude decides, or asks) |
+|---|---|
+| `missing`, `yanked` and `vulnerable` versions | Major-version upgrades (`[major]`), which may need code changes |
+| End-of-life runtimes, databases and images | |
+| Upgrades within the current major version | |
+
+When both kinds turn up, the optional major upgrades are listed after the fixes. `FRESHPIN_HOOK_MODE=strict` blocks on everything, and `FRESHPIN_HOOK_MODE=context` never blocks.
+
 How the hook behaves:
 
 - It runs after `Write`/`Edit`/`MultiEdit` **and after `Bash`**:
   - Files written by shell commands (`cat > Dockerfile <<EOF`, `tee`, `>`) are audited.
   - So are packages added with `npm install`, `pnpm/yarn/bun add`, `uv/poetry/pdm add` and `cargo add`.
+  - Packages a command runs or installs without a manifest are checked too: `pip install x==1.0` (and `uv pip install`), `npx`/`bunx`/`pnpm dlx`/`yarn dlx`/`npm exec` with `pkg@1.2.3`, and `uvx`, `uv tool` and `pipx` with `pkg==1.0` or `pkg@1.0`. A package that doesn't exist at all, such as a hallucinated `npx` package, is reported as `missing`.
   - Agents write files through the shell more often than you'd think; the agent eval caught exactly that.
 - It runs only on supported files and commands. Everything else returns immediately, before freshpin is even imported.
 - After an `Edit`, it reports only the lines that edit wrote, so a deliberate old pin elsewhere in the file won't nag on every edit.
 - It never breaks the agent loop: any internal error exits 0 silently. Set `FRESHPIN_HOOK_DEBUG=1` to see errors.
-- `FRESHPIN_HOOK=off` disables it. `FRESHPIN_HOOK_MODE=context` adds the warning as context instead of a blocking decision.
+- `FRESHPIN_HOOK=off` disables it.
 
 ---
 
@@ -269,6 +284,52 @@ How the hook behaves:
 - **Pinned images and runtimes** (`python:3.12-slim`, `node-version: 20`) are compared at the precision you wrote (`postgres:18` floats within 18) and are always flagged when **EOL**.
 - **LTS policy:** for products with LTS lines (Node.js, Ubuntu, MySQL, Temurin...) freshpin recommends the newest **LTS** release. Everything else gets the newest supported release.
 - **GitHub Actions** are compared at the tag's precision: `@v4` against the latest major, `@v4.1.1` against the full version.
+- **Pinned by SHA:** when a repository pins its actions by commit SHA, suggestions do too (`actions/checkout@<sha> # v5.0.0`). That is assumed when `.github/workflows/actions.lock` exists (the note then says to regenerate it), when zizmor is configured (`zizmor.yml` or `.github/zizmor.yml`), or when most of the file's actions are already pinned by SHA. A file that pins only third-party actions by SHA keeps its tags for the rest. A bare SHA without a `# vX.Y.Z` comment is traced back to its release when it is the latest or one of the last ten.
+
+### Release-age cooldown
+
+freshpin never recommends a release that is less than **3 days** old. Most malicious releases on a registry are caught and pulled within days, which is why Dependabot, Renovate, npm, pnpm, uv and pip all wait before adopting a new release. When the newest release is younger than that, freshpin recommends the newest release that is old enough, and says what it held back:
+
+```text
+$ freshpin resolve pypi:boto3 --format agent
+pypi:boto3 1.44.12 (1.44.15 is held back: released 8 hours ago, and the cooldown is 3 days)
+```
+
+- **Set it with `--min-age`**, for example `--min-age 7d` or `--min-age 12h`, or with `FRESHPIN_MIN_AGE`. `--min-age 0` turns it off.
+- **A pin that is already newer is never flagged** for it. If you pinned the held-back release on purpose, the audit leaves it alone.
+- **Release dates** come from PyPI upload times and crates.io publication times (both already in the lookup), GitHub's release feed for Actions (no token or API quota needed), and [deps.dev](https://deps.dev) for npm, because npm's own documents carry no dates short of the full package document. For runtimes and databases, a new release *cycle* (`postgres:19`) waits until it has been out for the cooldown.
+- **When no date is known**, the newest release is used, as before. A GitHub feed entry's date is the release's last edit, so an edited release can wait a little longer than its age suggests.
+
+### Versions that fit the project
+
+A release that needs a newer runtime than the project supports would break the install, so freshpin suggests the newest release that runs on the project's **lowest supported** Python, Node.js or Rust version, and names the newer release it skipped:
+
+```text
+$ freshpin resolve pypi:django pypi:numpy crates:clap --python 3.9 --rust 1.70 --format agent
+pypi:django 4.2.30 (6.1.3 needs Python >=3.12, but this project supports Python 3.9)
+pypi:numpy 2.0.2 (2.5.5 needs Python >=3.12, but this project supports Python 3.9)
+crates:clap 4.4.18 (4.6.10 needs Rust 1.85, but this project supports Rust 1.70)
+```
+
+- **Where the project's runtime comes from:** `requires-python` (or Poetry's `python`) in `pyproject.toml`, the `pyproject.toml` next to (or one folder above) a requirements file, `engines.node` in `package.json`, and `rust-version` in `Cargo.toml`. `freshpin resolve` reads those files in the current directory; `--python`, `--node` and `--rust` override them, and `--any-runtime` turns the check off.
+- **What each release needs:** PyPI's `requires_python` and crates.io's `rust_version` come with the lookup. npm lists no requirements cheaply, so freshpin looks up `engines.node` for a few candidates, at most 8: the newest release of each major first, then the minor lines of the major where support stopped.
+- **A runtime counts at the precision it is written:** `"node": ">=18"` means Node.js 18, so a release that needs `>=18.18.0` fits.
+- **The cooldown still applies**, so a fresh backport on an older line is not suggested either. When no release fits, the newest is kept and the note says so.
+
+### Known vulnerabilities
+
+Every exact pin, and every version freshpin suggests, is checked against [OSV](https://osv.dev), the open vulnerability database behind GitHub's advisories, PyPA's and RustSec. One batched request covers the whole audit, answers are cached like registry lookups, and no account is needed.
+
+```text
+requirements.txt:2 | requests==2.31.0 -> requests==2.34.2 [vulnerable, minor] 6 known vulnerabilities: GHSA-9hjg-9r4m-mvj7, GHSA-9wx4-h78v-vm56, GHSA-gc5v-m9x4-r6x2 and 3 more
+requirements.txt:3 | django==4.2.0 -> django==6.1.3 [vulnerable, major] 96 known vulnerabilities: GHSA-2mcm-79hx-8fxw, GHSA-33mw-q7rj-mjwj, GHSA-3h9f-r86x-qvjx and 93 more; 6.1.3 is a breaking upgrade; 4.2.30, the newest release on this line, has known vulnerabilities too
+```
+
+- **The fix moves forward on the pin's own line** when that line has a newer release, so a vulnerable pin is fixed without a migration, and the major upgrade is left to the normal `outdated` check. When the newest release on the line is vulnerable too (as with Django 4.2 above, whose support has ended), the newest release is suggested instead, and the note says why. When the pin is already the newest release, the line says `no fix yet`.
+- **Suggestions are checked too.** If the suggested version has known vulnerabilities, the note says so.
+- **A yanked pin stays `yanked`**, with its advisories added. A `missing` pin isn't checked, since it doesn't exist.
+- **Covered:** PyPI, npm and crates.io. OSV records advisories for GitHub Actions too, but can't match them to a version, so Actions aren't checked. If OSV can't be reached, the audit says the check was incomplete; it never guesses.
+- `--no-vuln-check` turns the check off.
 
 ### How missing and yanked pins are found
 
@@ -292,6 +353,7 @@ How the hook behaves:
 |---|---|---|
 | `FRESHPIN_CACHE_DIR` | `$XDG_CACHE_HOME/freshpin` or `~/.cache/freshpin` | Cache location (`cache.json`). |
 | `FRESHPIN_CACHE_TTL` | `6h` | How long results stay fresh, e.g. `30m`, `1d`. Expired entries are still used as an offline fallback, for up to 30 days (or the TTL, if longer), and then dropped. |
+| `FRESHPIN_MIN_AGE` | `3d` | Release-age cooldown for the CLI and the hook, e.g. `7d`, `12h`, or `0` to turn it off. `--min-age` overrides it. |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | Optional. When set, freshpin asks the GitHub REST API first; without it, it uses the token-free web and git endpoints. |
 | `FRESHPIN_OFFLINE` | unset | Hook only: use cached data and never touch the network. |
 | `FRESHPIN_HOOK`, `FRESHPIN_HOOK_MODE`, `FRESHPIN_HOOK_TIMEOUT`, `FRESHPIN_HOOK_DEBUG` | | Hook controls, described above. |
@@ -299,7 +361,7 @@ How the hook behaves:
 
 `freshpin cache-clear` empties the cache. `freshpin ecosystems` lists every prefix, alias and tracked Docker image.
 
-**Exit codes:** `0` OK · `1` outdated, missing or yanked versions found (with `--fail-on-outdated`) or a `resolve` lookup failed · `2` usage error.
+**Exit codes:** `0` OK · `1` outdated, missing, yanked or vulnerable versions found (with `--fail-on-outdated`) or a `resolve` lookup failed · `2` usage error.
 
 ---
 

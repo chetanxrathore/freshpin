@@ -365,7 +365,7 @@ def main() -> int:
     parser.add_argument("--markdown", type=Path, help="also write a markdown report here")
     args = parser.parse_args()
     started = time.time()
-    resolver = Resolver(cache=Cache(enabled=False))
+    resolver = Resolver(cache=Cache(enabled=False), min_age=0)  # "latest" is what is measured
     rows: list[Row] = []
     rows += compare("pypi", PYPI, truth_pypi, resolver)
     rows += compare("npm", NPM, truth_npm, resolver)

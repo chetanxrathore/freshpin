@@ -20,6 +20,8 @@ Your training data is months or years old. Versions you remember, like `actions/
    - GitHub Actions: use exactly the ref it prints. That is usually the major tag (`uses: actions/checkout@v7`), but some actions publish no major tag, and then it prints the full tag (`uses: astral-sh/setup-uv@v10.4.0`). Never shorten it. If the repo pins actions by commit SHA, keep doing that and put the version in a comment. `freshpin audit` prints the exact SHA to pin.
    - Docker images: use the `docker <image>:<tag>` hint (for example `postgres:19`, `python:3.15-slim`). These tags have been checked on Docker Hub. Keep the variant suffix the project already uses (`-slim`, `-alpine`), but not a retired OS release (`-buster`, `-focal`); the audit suggests a current one.
    - Runtimes with LTS lines (Node.js, Ubuntu, MySQL, Temurin) resolve to the newest **LTS** release. Other runtimes resolve to the newest supported release.
+   - Releases from the last 3 days are held back (a cooldown against malicious releases). Use the version freshpin prints, even when you know a newer one exists.
+   - Run `resolve` from the project's root: it reads `requires-python`, `engines.node` and `rust-version` there and returns the newest release the project can run. In a new project, pass the runtime you are targeting, e.g. `--python 3.12 --node 22`.
 3. **Before you finish**, audit what you changed and fix every line it reports:
 
    ```bash
@@ -28,6 +30,8 @@ Your training data is months or years old. Versions you remember, like `actions/
 
    Each line reads `file:line | current -> suggested [bump] note`. Apply the suggestion, then run the audit again until it prints `freshpin: OK`. An `unverified:` line names versions freshpin could not check (the registry was unreachable). Confirm those with `freshpin resolve <ecosystem>:<name>` before you finish.
    - `[missing]` means the exact version you pinned **does not exist** on the registry, so installing it fails. It was almost certainly recalled wrongly. Always replace it with the suggested version; never keep it or ignore it. The suggestion stays on the same major version when one exists. If the note says the suggestion is a breaking upgrade and the project must stay on its current major, use the newest release of that major instead (the note says how to find it).
+   - Lines tagged `[major]` are major-version upgrades. The hook passes them on without blocking: apply them when the user wants the project upgraded, and otherwise mention them.
+   - `[vulnerable]` means the exact version has known vulnerabilities (the note lists the advisories). Move to the suggested version. If it says `no fix yet`, tell the user which advisories apply.
    - `[yanked]` means the maintainers withdrew that exact version (yanked on PyPI or crates.io, deprecated on npm), usually because it is broken or unsafe. Move to the suggested version, even when that is a downgrade.
 
 ## When an older version is correct

@@ -13,10 +13,36 @@ from freshpin.registries.base import (
     as_dict,
     as_str,
     clean_text,
+    to_timestamp,
 )
-from freshpin.versioning import is_stable, max_version
+from freshpin.versioning import is_stable, max_version, parse_version
 
 _NORMALIZE_RE = re.compile(r"[-_.]+")
+
+
+def release_timeline(releases: dict[str, Any]) -> list[list[Any]]:
+    """``[[version, uploaded_at, requires_python], ...]`` for every installable, non-yanked
+    release, newest version first (see :mod:`freshpin.registries.cooldown`).
+
+    A release's time is its earliest file upload, and its ``requires_python`` comes from
+    its files (each file carries it, and they agree in practice).
+    """
+    rows: list[tuple[Any, list[Any]]] = []
+    for ver, files in releases.items():
+        entries = [f for f in (files if isinstance(files, list) else []) if isinstance(f, dict)]
+        entries = [f for f in entries if not f.get("yanked", False)]
+        parsed = parse_version(ver)
+        if not entries or parsed is None:
+            continue
+        times = [
+            t
+            for f in entries
+            if (t := to_timestamp(f.get("upload_time_iso_8601") or f.get("upload_time")))
+        ]
+        requires = next((r for f in entries if (r := as_str(f.get("requires_python")))), None)
+        rows.append((parsed, [ver, min(times) if times else None, requires]))
+    rows.sort(key=lambda row: row[0], reverse=True)
+    return [row[1] for row in rows]
 
 
 def _has_installable_files(files: Any) -> bool:
@@ -86,6 +112,7 @@ class PyPIRegistry(Registry):
             details["versions"], yanked = release_index(releases)
             if yanked:
                 details["yanked"] = yanked
+            details["timeline"] = release_timeline(releases)
         return {
             "version": version,
             "url": f"https://pypi.org/project/{name}/{version}/",

@@ -1,13 +1,13 @@
 # Validation: does freshpin work?
 
-All results below were measured on **2026-11-26** against freshpin 0.1.0, except the code-quality checks ([section 4](#4-code-quality)), which were re-run on **2026-11-27** against 0.2.0. They come from Claude Code 2.1.326 on macOS (Apple silicon). Every run can be reproduced with the commands shown.
+The A/B agent eval ([section 1](#1-agent-impact-ab-eval-in-claude-code)) was measured on **2026-11-26** against freshpin 0.1.0. The live accuracy check, the real-world corpus and the code-quality checks (sections 2–4) were re-run on **2026-11-30** against 0.3.0. They come from Claude Code 2.1.326 on macOS (Apple silicon). Every run can be reproduced with the commands shown.
 
 | Question | Method | Result |
 |---|---|---|
 | Does it change what an AI agent writes? | A/B `claude plugin eval`: the same prompts with and without the plugin, deterministic graders | **With freshpin: 39/39 checks pass (100%). Without: 0/39.** The skill fired in 6/6 runs. |
 | Are its answers correct? | Compared with independent sources of truth | **97/97 versions match; 43/43 suggested Docker tags and 22/22 suggested `uses:` refs exist** |
-| Does it survive real projects? | Audited 18 popular open-source repositories | **12,135 declarations in 1,321 files: 0 crashes, 0 parse errors; 78/78 Docker suggestions verified** |
-| Is the code sound? | Offline unit and integration tests, ruff, `mypy --strict`, every supported Python | **393 tests pass on Python 3.9–3.15; 95% branch coverage** |
+| Does it survive real projects? | Audited 18 popular open-source repositories | **12,149 declarations in 1,322 files: 0 crashes, 0 parse errors; 64/64 Docker suggestions verified** |
+| Is the code sound? | Offline unit and integration tests, ruff, `mypy --strict`, every supported Python | **462 tests pass on Python 3.9–3.15; 95% branch coverage** |
 | Is the plugin well formed? | `claude plugin validate . --strict` | **Passes with nothing to report** |
 
 ---
@@ -127,14 +127,21 @@ Full per-package results: [`validation/results/accuracy.md`](../validation/resul
 
 | Metric | Result |
 |---|---|
-| Files / declarations | 1,321 / 12,135 |
+| Files / declarations | 1,322 / 12,149 |
 | Crashes / parse errors | **0 / 0** |
-| Audit time (warm cache) | 3.2 s for all 18 repositories |
-| Outdated / OK / unpinned / skipped | 3,708 / 3,845 / 1,061 / 3,378 |
-| Lookup errors | 143: 141 are private or test-only PyPI names in uv's test fixtures (`pyx-member-*`) that are not on PyPI |
-| Docker suggestions verified on Docker Hub | **78/78** (62/78 before the OS-variant repair) |
+| Audit time | 5.2 s for all 18 repositories with a warm cache (3.2 s in 0.1, before the cooldown, compatibility and vulnerability checks); 295 s cold, almost all of it network |
+| Outdated / missing / yanked / vulnerable | 3,416 / 3 / 6 / 174 |
+| OK / unpinned / skipped | 4,003 / 1,054 / 3,345 |
+| Lookup errors | 148: 138 are private or test-only PyPI names in uv's test fixtures (`pyx-member-*`) that are not on PyPI; the rest are other test-only names and three GitHub Actions repositories that no longer exist |
+| Docker suggestions verified on Docker Hub | **64/64** |
 
-**Precision review.** I manually reviewed a seeded random sample of 60 "outdated" findings. All 60 were factually correct: a newer stable release exists. The review found four problems with the *suggestions*, all since fixed:
+**0.3 review.** Every `missing` and `yanked` finding (9) and a seeded sample of 20 of the 174 `vulnerable` findings were checked by hand against PyPI, npm and OSV:
+
+- The 3 `missing` pins are real: a fake `foobar@0.0.0` in Vite's own test fixtures. One more, `airthings-ble==0.5.6-2` in uv's fixtures, was a false positive: PEP 440 reads `-2` as the post-release `0.5.6.post2`, which exists. That is fixed.
+- The 6 `yanked` pins are yanked on PyPI or deprecated on npm, and each fix stays on the pin's line where one exists (`python-daemon==2.3.1` → `2.3.2`).
+- The 20 `vulnerable` findings each name real OSV advisories, and every fix moves forward. When the newest release on the pin's line is vulnerable too, the newest release is suggested and the note says why (`fsspec==2022.7.1`).
+
+**0.1 precision review.** I manually reviewed a seeded random sample of 60 "outdated" findings. All 60 were factually correct: a newer stable release exists. The review found four problems with the *suggestions*, all since fixed:
 
 1. Exact pins with post-releases: `==4.3.post1` was suggested as `==4.5`, which may not exist. Exact pins now get the full latest version, `==4.5.post3`.
 2. Compound ranges dropped a cap that still admits the latest release: `click>=7.0,<9.0.0` became `>=8.5.1`. Now `>=8.5,<9.0.0`.
@@ -164,10 +171,10 @@ uv run pytest -v
 | Check | Result |
 |---|---|
 | ruff (with security rules) | clean |
-| `mypy --strict` (package, hook, launcher) | clean, 23 files |
-| pytest | 393 passed: versioning 74, cache 15, registries 76, auditors 103, missing and yanked pins 74, CLI 23, hook 28. All offline; the network is blocked in tests. |
+| `mypy --strict` (package, hook, launcher) | clean, 26 files |
+| pytest | 462 passed: versioning 74, cache 16, registries 76, auditors 103, missing and yanked pins 74, cooldown 14, project compatibility 20, vulnerabilities 8, hook tiers and shell commands 23, pin style 3, CLI 23, hook 28. All offline; the network is blocked in tests. |
 | Branch coverage | 95% (`coverage run --branch --source=src/freshpin -m pytest`) |
-| Python 3.9.6 / 3.10.20 / 3.11.6 / 3.12.13 / 3.13.5 / 3.14.5 / 3.15.0 | 393/393 on each |
+| Python 3.9.6 / 3.10.20 / 3.11.6 / 3.12.13 / 3.13.5 / 3.14.5 / 3.15.0 | 462/462 on each |
 | Wheel / sdist | build; `twine check --strict` passes; zero runtime dependencies; `Requires-Python: >=3.9` |
 | `claude plugin validate . --strict` | passes, nothing to report |
 
