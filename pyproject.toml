@@ -62,11 +62,13 @@ dev = [
   "ruff>=0.17.6",
   "mypy>=2.4.1",
   "jsonschema>=4.26.0",
+  "hypothesis>=6.168.5",
+  "coverage>=7.16.2",
 ]
 
 [tool.uv]
 # The package supports Python 3.9+, but the dev tools (mypy 2.x, pytest 9) need 3.10+.
-# Test on 3.9 with: uv run --no-project --python 3.9 --with "pytest<9" -- env PYTHONPATH=src python -m pytest
+# Test on 3.9 with: uv run --no-project --python 3.9 --with "pytest<9" --with hypothesis -- env PYTHONPATH=src python -m pytest
 environments = ["python_version >= '3.10'"]
 
 [tool.hatch.version]
@@ -94,6 +96,17 @@ include = [
   "LICENSE-MIT",
 ]
 exclude = ["evals/results", "validation/results/*.json"]
+
+[tool.coverage.run]
+branch = true
+source_pkgs = ["freshpin"]
+
+[tool.coverage.report]
+# CI fails when branch coverage drops below this (it was 95% at 1.0.0rc1).
+fail_under = 95
+show_missing = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

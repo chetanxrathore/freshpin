@@ -200,8 +200,12 @@ gh attestation verify freshpin-0.1.0-py3-none-any.whl --repo chetanxrathore/fres
    - `.claude-plugin/marketplace.json` → `metadata.version` and `plugins[0].version`
 
    Claude Code only offers plugin users an update when the plugin `version` changes.
+
+   For a pre-release, write each form in its own way. The Python version uses PEP 440 (`1.0.0rc1`), and the two plugin files use SemVer (`1.0.0-rc.1`). The test accepts that pair.
 2. Commit, push, and wait for CI to pass.
-3. Tag `vX.Y.Z` and push the tag, as in step 7. The workflow refuses to publish if the tag and the version disagree.
+3. Tag `vX.Y.Z` (for a pre-release, the Python form: `v1.0.0rc1`) and push the tag, as in step 7. The workflow refuses to publish if the tag and the version disagree. It marks a release candidate or beta as a pre-release on GitHub, and `pip install freshpin` keeps installing the last stable version until the final release.
+
+The plugin marketplace installs from the `main` branch, so plugin users get a release candidate as soon as it is pushed.
 
 ## Fallback: upload by hand
 

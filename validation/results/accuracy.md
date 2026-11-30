@@ -1,4 +1,4 @@
-# freshpin live accuracy check (2026-11-30 16:22 GMT)
+# freshpin live accuracy check (2026-11-30 20:06 GMT)
 
 | Ecosystem | Checked | Match | Mismatch | n/a |
 |---|---|---|---|---|
@@ -10,7 +10,7 @@
 | docker tags exist | 43 | 43 | 0 | 0 |
 | `uses:` refs exist | 22 | 22 | 0 | 0 |
 
-Elapsed: 23.3s
+Elapsed: 20.7s
 
 ## Differences and gaps
 
@@ -26,7 +26,7 @@ None.
 | pypi | django | 6.1.3 | 6.1.3 | match |
 | pypi | flask | 3.1.3 | 3.1.3 | match |
 | pypi | numpy | 2.5.5 | 2.5.5 | match |
-| pypi | pandas | 3.1.1 | 3.1.1 | match |
+| pypi | pandas | 3.1.2 | 3.1.2 | match |
 | pypi | sqlalchemy | 2.1.9 | 2.1.9 | match |
 | pypi | httpx | 0.29.0 | 0.29.0 | match |
 | pypi | uvicorn | 0.55.0 | 0.55.0 | match |
@@ -38,7 +38,7 @@ None.
 | pypi | redis | 8.2.0 | 8.2.0 | match |
 | pypi | langchain | 1.5.2 | 1.5.2 | match |
 | pypi | openai | 3.60.0 | 3.60.0 | match |
-| pypi | anthropic | 2.14.0 | 2.14.0 | match |
+| pypi | anthropic | 2.15.0 | 2.15.0 | match |
 | pypi | torch | 2.15.0 | 2.15.0 | match |
 | pypi | scikit-learn | 1.9.1 | 1.9.1 | match |
 | pypi | black | 26.10.1 | 26.10.1 | match |

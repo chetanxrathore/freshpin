@@ -16,15 +16,17 @@ claude plugin eval . --runs 2 --model claude-sonnet-5-5 --allow-tools Bash \
 ```
 
 **Keep graders current.** They encode the latest stable versions on the day they were
-written (2026-11-26). Refresh them with `freshpin resolve` before each run, e.g.
+last checked (2026-11-30). Refresh them with `freshpin resolve` before each run, e.g.
 `freshpin resolve docker:python docker:postgres gha:actions/checkout npm:next -f agent`.
 Results land in `evals/results/` (git-ignored).
 
-## Latest results (2026-11-26, `claude-sonnet-5-5`, 3 runs per arm)
+## Latest results (2026-11-30, freshpin 1.0.0rc1, 3 runs per arm)
 
-| Case | With freshpin | Without |
-|---|---|---|
-| fastapi-stack | 21/21 checks | 0/21 |
-| nextjs-app | 18/18 checks | 0/18 |
+| Model | Case | With freshpin | Without |
+|---|---|---|---|
+| `claude-sonnet-5-5` | fastapi-stack | 21/21 checks | 0/21 |
+| `claude-sonnet-5-5` | nextjs-app | 18/18 checks | 0/18 |
+| `claude-haiku-5-5` | fastapi-stack | 21/21 checks | 0/21 |
+| `claude-haiku-5-5` | nextjs-app | 18/18 checks | 7/18 |
 
-The skill fired in 6/6 runs. Cost: $1.10. See [docs/VALIDATION.md](../docs/VALIDATION.md) for what each arm wrote.
+The skill fired in 12/12 runs. Cost: $1.27 on Sonnet, $0.11 on Haiku. See [docs/VALIDATION.md](../docs/VALIDATION.md) for what each arm wrote.

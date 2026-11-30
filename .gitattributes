@@ -1,0 +1,5 @@
+# Check text files out with LF everywhere. Git for Windows converts to CRLF by default,
+# and bash (Git Bash, which runs Claude Code's hooks on Windows) rejects a script with
+# CRLF endings, so the hook and the skill's launcher would stop working there.
+* text=auto eol=lf
+*.png binary

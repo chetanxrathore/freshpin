@@ -35,6 +35,7 @@ Environment (wins over the settings file):
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -177,6 +178,21 @@ def _package_name(token: str) -> str:
     return re.split(r"[@=<>~!\[;]", token, maxsplit=1)[0]
 
 
+_MSYS_DRIVE_RE = re.compile(r"^/(?:cygdrive/)?([a-zA-Z])(?=/|$)")
+
+
+def shell_path(raw: str, here: Path, *, windows: bool = os.name == "nt") -> Path:
+    """A path from a shell command, relative to ``here``, as the file system knows it.
+
+    On Windows, Claude Code runs commands in Git Bash, where ``C:\\proj`` is written
+    ``/c/proj``; that form is translated back. Joining with ``/`` keeps an absolute path.
+    """
+    raw = raw.strip("'\"")
+    if windows:
+        raw = _MSYS_DRIVE_RE.sub(lambda m: m.group(1).upper() + ":", raw)
+    return here / Path(raw).expanduser()
+
+
 def bash_targets(command: str, cwd: Path) -> tuple[list[Path], dict[Path, set[str]]]:
     """Files a shell command writes, and manifests an install command edits (with names).
 
@@ -195,15 +211,13 @@ def bash_targets(command: str, cwd: Path) -> tuple[list[Path], dict[Path, set[st
         for segment in re.split(r"&&|\|\||;", line):
             cd = _CD_RE.match(segment)
             if cd:
-                target = Path(cd.group(1).strip("'\"")).expanduser()
-                here = target if target.is_absolute() else here / target
+                here = shell_path(cd.group(1), here)
                 continue
             for match in (*_REDIRECT_RE.finditer(segment), *_TEE_RE.finditer(segment)):
                 raw = match.group(1).strip("'\"")
                 if raw.startswith("/dev/") or not raw:
                     continue
-                path = Path(raw).expanduser()
-                written.append(path if path.is_absolute() else here / path)
+                written.append(shell_path(raw, here))
             for match in _INSTALL_RE.finditer(segment):
                 tool = match.group(1) or match.group(2) or match.group(3)
                 names = {
@@ -445,7 +459,9 @@ def audit_via_cli(path: Path) -> Audit | None:
     proc = subprocess.run(
         [exe, "audit", str(path), "--format", "agent", "--fail-on-outdated"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         timeout=50,
         check=False,
     )
@@ -514,6 +530,9 @@ def run(stdin: TextIO, stdout: TextIO) -> int:
 
 def main() -> int:
     try:
+        # Claude Code sends UTF-8; Windows would otherwise decode with its ANSI code page.
+        if isinstance(sys.stdin, io.TextIOWrapper):
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
         return run(sys.stdin, sys.stdout)
     except Exception as exc:  # never break Claude's flow because of the hook
         if os.environ.get("FRESHPIN_HOOK_DEBUG"):

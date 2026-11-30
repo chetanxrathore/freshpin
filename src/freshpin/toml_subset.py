@@ -122,7 +122,9 @@ def _string(text: str) -> tuple[str, str]:
 
 class _Reader:
     def __init__(self, text: str, tables: str | None) -> None:
-        self.lines = text.splitlines()
+        # Only \n (or \r\n) ends a TOML line; str.splitlines() would also split strings
+        # that contain U+0085 or U+2028, which TOML allows.
+        self.lines = text.replace("\r\n", "\n").split("\n")
         self.prefix = split_dotted(tables) if tables else []
         self.root: dict[str, Any] = {}
 

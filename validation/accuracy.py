@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -420,9 +421,28 @@ def main() -> int:
     print("\n".join(lines))
     if args.markdown:
         args.markdown.write_text("\n".join(lines) + "\n")
-    mismatches = sum(r.verdict == "MISMATCH" for r in rows)
-    missing = sum(ok is False for _, _, ok in docker_rows + ref_rows)
-    return 1 if (mismatches or missing) else 0
+    # A freshpin lookup that fails while the independent source answers usually means a
+    # registry changed its API, which is exactly what a nightly run is for.
+    problems = [
+        f"{r.ecosystem}:{r.name}: freshpin says {r.freshpin}, the source says {r.truth}"
+        for r in rows
+        if r.verdict == "MISMATCH"
+    ]
+    problems += [
+        f"{r.ecosystem}:{r.name}: freshpin found no version ({r.note or 'no detail'}), "
+        f"the source says {r.truth}"
+        for r in rows
+        if r.freshpin is None and r.truth is not None
+    ]
+    problems += [
+        f"{name}: suggested {ref} does not exist"
+        for name, ref, ok in docker_rows + ref_rows
+        if ok is False
+    ]
+    if os.environ.get("GITHUB_ACTIONS") == "true":  # annotations are public, logs are not
+        for problem in problems:
+            print(f"::error title=freshpin accuracy::{problem}")
+    return 1 if problems else 0
 
 
 def _ref_exists(repo: str, ref: str) -> bool | None:

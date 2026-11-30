@@ -16,3 +16,6 @@ evals/results/
 # local research working files (the final report is docs/RESEARCH.md)
 research_notes/
 reports/
+
+# Hypothesis example database
+.hypothesis/

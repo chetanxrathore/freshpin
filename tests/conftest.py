@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import os
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -410,3 +412,35 @@ def patch_http(monkeypatch: pytest.MonkeyPatch) -> Callable[..., FakeHttp]:
         return fake
 
     return install
+
+
+# --- CI annotations ------------------------------------------------------------------------
+
+
+def _escape(text: str, *, prop: bool = False) -> str:
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+
+def pytest_terminal_summary(terminalreporter: Any) -> None:
+    """On GitHub Actions, report each failure as an annotation.
+
+    Annotations are public on a public repository, while job logs need a sign-in, so this
+    is how a failure on one platform (Windows, say) can be read from the run summary.
+    """
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    root = Path(str(terminalreporter.config.rootpath))
+    for report in [
+        *terminalreporter.stats.get("failed", []),
+        *terminalreporter.stats.get("error", []),
+    ]:
+        crash = getattr(report.longrepr, "reprcrash", None)
+        where = ""
+        if crash is not None and Path(crash.path).is_relative_to(root):
+            where = f"file={Path(crash.path).relative_to(root).as_posix()},line={crash.lineno},"
+        message = crash.message if crash is not None else str(report.longrepr)[-2000:]
+        terminalreporter.write_line(
+            f"::error {where}title={_escape(report.nodeid, prop=True)}::"
+            f"{_escape(f'{sys.platform} py{sys.version_info[0]}.{sys.version_info[1]}: {message}')}"
+        )

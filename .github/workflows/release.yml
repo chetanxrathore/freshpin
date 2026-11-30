@@ -99,12 +99,16 @@ jobs:
         with:
           name: dist
           path: dist
+      # A release candidate or beta (v1.0.0rc1, v1.1.0b1) is marked as a pre-release, so
+      # GitHub keeps showing the last stable version as the latest release.
       - name: Create the release with the built files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" dist/*
-          --repo "$GITHUB_REPOSITORY"
-          --title "freshpin ${GITHUB_REF_NAME#v}"
-          --generate-notes
-          --verify-tag
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME#v}" in *a[0-9]* | *b[0-9]* | *rc[0-9]*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "freshpin ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --verify-tag $prerelease

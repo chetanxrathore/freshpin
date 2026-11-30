@@ -1,0 +1,63 @@
+name: Nightly
+
+# Every night:
+# - accuracy: compares freshpin's live answers with independent sources of truth
+#   (validation/accuracy.py): PyPI's simple index, `npm view`, the crates.io sparse index,
+#   `git ls-remote`, python.org, nodejs.org and others. It fails on any disagreement, on a
+#   lookup freshpin can't answer, and on a suggested Docker tag or `uses:` ref that doesn't
+#   exist. Each problem is also written as an annotation, which anyone can read.
+# - properties: the Hypothesis property tests, with far more examples than CI runs.
+#
+# GitHub pauses scheduled workflows after 60 days without a commit; re-enable it under
+# Actions if that happens.
+
+on:
+  schedule:
+    - cron: "17 4 * * *"  # 04:17 UTC, off the hour when GitHub's scheduler is busiest
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-accuracy
+  cancel-in-progress: false
+
+jobs:
+  accuracy:
+    name: Live accuracy against independent sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+      # A registry and its mirror can disagree for a few minutes after a release, so a
+      # failed run is retried once before the job fails.
+      - name: accuracy check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          check() { uv run --locked --with packaging python validation/accuracy.py --markdown accuracy.md; }
+          check || { echo "Retrying in 5 minutes"; sleep 300; check; }
+      - name: summary
+        if: always()
+        run: |
+          if [ -f accuracy.md ]; then cat accuracy.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+  properties:
+    # The property tests with 5,000 examples each instead of CI's 200. A failure names the
+    # smallest input that breaks the property, as an annotation.
+    name: Property tests, deep
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: pytest tests/test_properties.py
+        env:
+          HYPOTHESIS_PROFILE: deep
+        run: uv run --locked pytest tests/test_properties.py -v

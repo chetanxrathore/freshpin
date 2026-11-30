@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   lint:
-    name: Lint, types and plugin manifest
+    name: Lint, types, coverage and plugin manifest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -23,9 +23,13 @@ jobs:
       - name: ruff
         run: uv run --locked ruff check src tests hooks skills validation
       - name: ruff format
-        run: uv run --locked ruff format --check src tests hooks skills
+        run: uv run --locked ruff format --check src tests hooks skills validation
       - name: mypy --strict
         run: uv run --locked mypy --strict src/freshpin
+      - name: branch coverage (fails below the floor in pyproject.toml)
+        run: |
+          uv run --locked coverage run -m pytest -q
+          uv run --locked coverage report
       - uses: actions/setup-node@v7
         with:
           node-version: "26"
@@ -67,7 +71,7 @@ jobs:
       # ([tool.uv] environments). The package itself supports 3.9.
       - name: pytest (3.9, outside the dev lock)
         if: matrix.python-version == '3.9'
-        run: uv run --no-project --with "pytest<9" -- env PYTHONPATH=src python -m pytest -v
+        run: uv run --no-project --with "pytest<9" --with hypothesis -- env PYTHONPATH=src python -m pytest -v
 
   dogfood:
     # freshpin audits its own workflows and pyproject with live registry data, the way

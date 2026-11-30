@@ -2,6 +2,32 @@
 
 All notable changes to freshpin. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org); the stable interface is described in [docs/CONTRACT.md](docs/CONTRACT.md).
 
+## [1.0.0rc1] - 2026-11-30
+
+The release candidate for 1.0. If no correctness bug is reported for a week, it becomes 1.0.0 unchanged. Install it with `pip install --pre freshpin` or `uv tool install --prerelease allow freshpin`.
+
+### Fixed
+
+- **Windows:** the hook and the skill's launcher are now checked out with LF line endings even when Git converts text files to CRLF, which Git for Windows does by default. Bash can't run a script with CRLF endings, so the hook stayed silent.
+- **Windows:** files that a shell command writes through a Git Bash path (`/c/Users/me/proj/requirements.txt`) are now found and checked.
+- **Windows:** the hook reads Claude Code's input as UTF-8, and the CLI prints a replacement character instead of crashing when the console can't show one.
+- **A suggested range now always fixes the finding.** `>1.0` now moves to `>=2.0`, where it used to become `>2.0`. Cargo `"0"` moves to `"0.1"` for 0.1.0, where the suggestion used to be `"0"` again. npm `0.x` becomes `^0.0.1` for 0.0.1, where it used to stay `0.x`. Property-based tests found all three.
+- On Python 3.9 and 3.10, the settings file reader no longer ends a line at U+0085 or U+2028 inside a string.
+
+### Added
+
+- **A nightly workflow** checks freshpin's live answers against independent sources, and runs the property tests with 5,000 examples each.
+- **Property-based tests** (Hypothesis) check version ordering against `packaging`, rewritten ranges, the TOML reader, and that no parser crashes on any input.
+- CI fails if branch coverage drops below 95%.
+- **A speed budget for the hook,** tested on Linux, macOS and Windows: a warm-cache audit of a manifest takes about 0.1 s on a laptop.
+- **[docs/PLUGIN-CHECKLIST.md](docs/PLUGIN-CHECKLIST.md):** how to check the plugin installed from the marketplace on macOS and Windows.
+- On GitHub, failed tests appear as annotations, which anyone can read.
+- GitHub releases of release candidates and betas are marked as pre-releases.
+
+### Changed
+
+- The plugin manifests write a pre-release in SemVer (`1.0.0-rc.1`). The Python package uses PEP 440 (`1.0.0rc1`), and both name the same version.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added
@@ -57,6 +83,7 @@ All notable changes to freshpin. The format follows [Keep a Changelog](https://k
 - A Claude Code plugin with a skill and a `PostToolUse` hook.
 - No dependencies, no account or token, and Python 3.9 or newer.
 
+[1.0.0rc1]: https://github.com/chetanxrathore/freshpin/compare/v0.4.0...v1.0.0rc1
 [0.4.0]: https://github.com/chetanxrathore/freshpin/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/chetanxrathore/freshpin/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/chetanxrathore/freshpin/compare/v0.1.0...v0.2.0

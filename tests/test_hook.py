@@ -21,6 +21,7 @@ from freshpin import __version__
 from freshpin.cache import Cache
 from freshpin.registries import Resolver
 from freshpin.registries.endoflife import EndOfLifeRegistry
+from freshpin.versioning import parse_version
 
 ROOT = Path(__file__).resolve().parent.parent
 HOOK_PATH = ROOT / "hooks" / "check_written_file.py"
@@ -248,7 +249,14 @@ def test_plugin_manifests_are_consistent() -> None:
     entry = market["plugins"][0]
     assert entry["name"] == plugin["name"] and entry["source"] == "./"
     assert entry["version"] == plugin["version"] == market["metadata"]["version"]
-    assert plugin["version"] == __version__, "bump .claude-plugin/*.json with __version__"
+    # The manifests use SemVer (1.0.0-rc.1) and Python uses PEP 440 (1.0.0rc1): same version.
+    assert re.fullmatch(r"\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?", plugin["version"])
+    version = parse_version(__version__)
+    assert version is not None and parse_version(plugin["version"]) == version, (
+        "bump .claude-plugin/*.json with __version__"
+    )
+    if not version.is_prerelease:
+        assert plugin["version"] == __version__
     assert market["owner"]["name"]
 
 
@@ -314,7 +322,7 @@ def test_bash_targets_parsing(tmp_path: Path) -> None:
         sub / "requirements.txt",
         sub / "Dockerfile",
         sub / "docker-compose.yml",
-        Path("/abs/.github/workflows/ci.yml"),
+        tmp_path / "/abs/.github/workflows/ci.yml",  # keeps the drive on Windows
     ]
     assert installs == {
         sub / "package.json": {"react", "@types/node"},
@@ -323,6 +331,22 @@ def test_bash_targets_parsing(tmp_path: Path) -> None:
     }
     # heredoc bodies are not commands: ">=" inside them is not a redirect
     assert not any(str(p).endswith("0.100.0") for p in written)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("/c/proj/requirements.txt", "C:/proj/requirements.txt"),
+        ("/cygdrive/d/x/Dockerfile", "D:/x/Dockerfile"),
+        ("/cache/requirements.txt", "/cache/requirements.txt"),  # a folder, not a drive
+        ("'sub dir/package.json'", "sub dir/package.json"),
+    ],
+)
+def test_shell_path_reads_git_bash_drives(tmp_path: Path, raw: str, expected: str) -> None:
+    assert hook.shell_path(raw, tmp_path, windows=True).as_posix().endswith(expected)
+    assert hook.shell_path("/c/proj", tmp_path, windows=False) == tmp_path / "/c/proj"
+    if os.name == "nt" and ":" in expected:
+        assert hook.shell_path(raw, tmp_path) == Path(expected)
 
 
 def test_bash_heredoc_write_is_audited(world: FakeHttp, tmp_path: Path) -> None:

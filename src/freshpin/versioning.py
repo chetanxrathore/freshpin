@@ -492,10 +492,19 @@ def rewrite_spec(
     raw = constraint.raw.strip()
     if floor is None:
         return f"{fallback_op}{latest.base}"
+    # The new floor is the release being recommended, so it must be allowed: ">1.0" moves
+    # to ">=2.0", not ">2.0".
+    raw = re.sub(rf">\s*(?={re.escape(floor.raw)}(?![\w.+-]))", ">=", raw)
     if constraint.is_exact:
         target = latest.raw  # an exact pin must name a version that exists (4.5.post3)
     else:
         precision = floor.precision if keep_precision else latest.precision
+        # On 0.x the minor (0.0.x: the patch) is the breaking part, so it must be written:
+        # Cargo "0" moves to "0.1" for 0.1.0, not to "0" again.
+        if latest.major == 0:
+            precision = max(precision, 3 if latest.minor == 0 else 2)
+            if precision > 2 and re.search(rf"{re.escape(floor.raw)}\.[xX*]", raw):
+                return f"{fallback_op}{latest.base}"  # "0.x" can't name 0.0.1: "0.0.1.x"
         target = truncate(latest, max(precision, 1)).raw
     if constraint.clauses == 1 and raw.count(floor.raw) == 1:
         return raw.replace(floor.raw, target)

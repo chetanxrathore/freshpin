@@ -8,11 +8,11 @@ Thanks for helping agents stop shipping stale versions. This guide covers the de
 uv sync
 ```
 
-This creates `.venv` with the dev tools (pytest, ruff, mypy) and installs freshpin in editable mode.
+This creates `.venv` with the dev tools (pytest, Hypothesis, coverage, ruff, mypy) and installs freshpin in editable mode.
 
 ## Before you open a pull request
 
-All four must pass:
+All five must pass:
 
 ```bash
 uv run ruff check src tests hooks
@@ -27,8 +27,14 @@ uv run mypy --strict src/freshpin
 ```
 
 ```bash
-uv run pytest
+uv run coverage run -m pytest
 ```
+
+```bash
+uv run coverage report
+```
+
+The last one fails when branch coverage drops below the floor in `pyproject.toml` (95%). `tests/test_properties.py` holds the Hypothesis property tests: version ordering against `packaging`, rewritten constraints that must allow the version they name, the TOML reader, and parsers that must never crash. CI runs 200 examples per property, and the nightly workflow runs 5,000 (`HYPOTHESIS_PROFILE=deep`).
 
 ## Live validation and agent evals (optional, need network)
 
@@ -49,7 +55,7 @@ uv run python validation/corpus.py --workdir /tmp/freshpin-corpus
   - No `tomllib`, `typing.Self`, `StrEnum`, `datetime.UTC`, `match` statements or `zip(strict=...)`.
   - Mypy 2.x can only target 3.10, so also run the suite on 3.9:
     ```bash
-    uv run --no-project --python 3.9 --with "pytest<9" -- env PYTHONPATH=src python -m pytest
+    uv run --no-project --python 3.9 --with "pytest<9" --with hypothesis -- env PYTHONPATH=src python -m pytest
     ```
 - **Strict typing.** `mypy --strict` must stay clean.
 - **Tests never touch the network.** `tests/conftest.py` blocks `urlopen` and provides `FakeHttp` plus a canned "registry world". Add payloads there, using dates far in the past or future so tests don't depend on today's date.

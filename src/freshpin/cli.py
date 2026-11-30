@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
 from collections.abc import Sequence
@@ -399,6 +400,10 @@ def cmd_ecosystems(args: argparse.Namespace, out: TextIO) -> int:
 
 def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
     stream = out or sys.stdout
+    if out is None and isinstance(stream, io.TextIOWrapper):
+        # A Windows pipe uses the ANSI code page, which can't encode every package note or
+        # path; print a replacement character rather than crash.
+        stream.reconfigure(errors="replace")
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "resolve":

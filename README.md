@@ -55,7 +55,7 @@ Measured on 2026-11-26 (details in [docs/VALIDATION.md](docs/VALIDATION.md)):
 
 - **100% agreement with independent sources:** 97/97 versions match across PyPI, npm, crates.io, GitHub and the official release feeds. 43/43 suggested Docker tags exist on Docker Hub, and 22/22 suggested `uses:` refs exist on GitHub.
 - **Robust on real projects:** across 18 popular open-source repositories, freshpin parsed 1,321 files and 12,135 version declarations with 0 crashes and 0 parse errors. The audit took about 4 seconds with a warm cache.
-- **Tested on every supported Python:** 504 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9, with 95% branch coverage. CI runs them on Linux, macOS and Windows.
+- **Tested on every supported Python:** 528 offline tests pass on Python 3.9 through 3.15, including macOS's built-in 3.9. They include property-based tests, a speed budget for the hook, and a 95% branch-coverage floor. CI runs them on Linux, macOS and Windows. Every night, freshpin's live answers are also checked against independent sources.
 - **The plugin passes Claude Code's validator:** `claude plugin validate --strict` reports nothing. The A/B eval suite ships in [`evals/`](evals/).
 
 ---
