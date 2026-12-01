@@ -132,6 +132,12 @@ def _release_key(ecosystem: str, name: str, version: str) -> str:
     return f"release:{ecosystem}:{name}@{version}"
 
 
+def _now() -> float:
+    # Looks time.time up on every call, so a test that freezes it reaches every Resolver.
+    # A default argument of time.time would keep the function from import time.
+    return time.time()
+
+
 class Resolver:
     """Resolve latest versions concurrently with caching and stale-cache fallback."""
 
@@ -145,7 +151,7 @@ class Resolver:
         max_workers: int = 16,
         registries: Mapping[str, Registry] | None = None,
         min_age: float | None = None,
-        clock: Callable[[], float] = time.time,
+        clock: Callable[[], float] | None = None,
         min_ages: Mapping[str, float] | None = None,
     ) -> None:
         """``min_age`` is the release-age cooldown in seconds (default ``$FRESHPIN_MIN_AGE``,
@@ -158,7 +164,7 @@ class Resolver:
         self.registries = dict(registries) if registries is not None else REGISTRIES
         self.min_age = default_min_age() if min_age is None else max(0.0, min_age)
         self.min_ages = {k: max(0.0, v) for k, v in (min_ages or {}).items()}
-        self.clock = clock
+        self.clock = clock if clock is not None else _now
 
     def min_age_for(self, ecosystem: str) -> float:
         """The cooldown for one ecosystem (per-ecosystem settings override the default)."""
